@@ -1,0 +1,59 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+
+# Virtual environments
+.venv/
+venv/
+ENV/
+env/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# Testing
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Model checkpoints (don't upload heavy model files)
+checkpoints_papd/
+checkpoints_ppo/
+checkpoints_ppo_lagrangian/
+
+# Training logs
+train_logs/
+
+# External libraries
+NetworkAttackSimulator-0.12.0/
+
+# Large files
+*.pdf
+*.zip
+*.tar.gz
+
+# OS
+.DS_Store
+Thumbs.db
