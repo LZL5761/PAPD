@@ -272,6 +272,10 @@ def make_random_nasim_pomdp_env(
         base_env, NASimEnv
     ), f"Expected NASimEnv, got {type(base_env)}"
 
+    # 移除固定敏感主机 (2,0)，只保留随机目标主机，确保目标始终随机且唯一
+    if (2, 0) in base_env.scenario.sensitive_hosts:
+        del base_env.scenario.sensitive_hosts[(2, 0)]
+
     return POMDPNasimEnv(base_env, history_window=history_window)
 
 
@@ -300,6 +304,9 @@ def _extract_topology_info(env: NASimEnv) -> Dict[str, Any]:
     for addr in net.sensitive_addresses:
         try:
             s, h = int(addr[0]), int(addr[1])
+            # 跳过固定敏感主机 (2,0)，只保留随机目标主机
+            if (s, h) == (2, 0):
+                continue
             goal_hosts.add((s, h))
         except Exception:
             continue

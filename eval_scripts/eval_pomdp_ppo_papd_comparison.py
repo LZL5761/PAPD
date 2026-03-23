@@ -22,13 +22,13 @@ from dataclasses import dataclass
 import numpy as np
 import torch
 
-from nasim.envs.utils import AccessLevel
-from nasim_envs.pomdp_goal_logic import resolve_final_goal_targets
-
-# 确保可以从工程根目录导入模块
+# 确保可以从工程根目录导入模块 (必须放在其他模块导入之前)
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
+
+from nasim.envs.utils import AccessLevel
+from nasim_envs.pomdp_goal_logic import resolve_final_goal_targets
 
 # 抑制环境初始化输出
 logging.getLogger("nasim").setLevel(logging.WARNING)
@@ -93,23 +93,10 @@ def _maybe_restrict_goal_hosts(
     goal_hosts: set,
     goal_subnets: set,
 ) -> Tuple[Set[Tuple[int, int]], Set[int]]:
-    """如果有多个目标且包含(2,0)，60%概率选择非(2,0)的目标作为有效目标.
+    """返回目标主机集合。
 
-    与训练脚本中的逻辑保持一致。
+    (2,0) 已在环境生成时移除，不再需要特殊处理，直接返回输入。
     """
-    if len(goal_hosts) <= 1:
-        return goal_hosts, goal_subnets
-
-    has_host_2_0 = (2, 0) in goal_hosts
-    if not has_host_2_0:
-        return goal_hosts, goal_subnets
-
-    # 有多个目标且包含(2,0)，60%概率排除(2,0)
-    if random.random() < 0.6:
-        new_goal_hosts = goal_hosts - {(2, 0)}
-        new_goal_subnets = {s for s, h in new_goal_hosts}
-        return new_goal_hosts, new_goal_subnets
-
     return goal_hosts, goal_subnets
 
 

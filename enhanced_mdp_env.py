@@ -279,7 +279,11 @@ class MultiPathNasimEnv(gym.Env):
 
             goal_hosts = set()
             for addr in network.sensitive_addresses:
-                goal_hosts.add((int(addr[0]), int(addr[1])))
+                s, h = int(addr[0]), int(addr[1])
+                # 跳过固定敏感主机 (2,0)，只保留随机目标主机
+                if (s, h) == (2, 0):
+                    continue
+                goal_hosts.add((s, h))
 
             goal_subnets = {subnet for subnet, _ in goal_hosts}
             return {

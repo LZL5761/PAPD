@@ -265,30 +265,12 @@ def _maybe_restrict_goal_hosts(
     goal_hosts: set,
     goal_subnets: set,
 ) -> Tuple[set, set]:
-    """最终目标主机只有一台。
+    """目标主机选择（已简化）。
 
-    - 单个敏感主机：直接作为目标
-    - (2,0) + 另一个主机：40%概率选(2,0)，60%概率选另一个
-    - 其他多个主机：随机选一台
+    (2,0) 已在环境生成时移除，只剩下随机目标主机，无需特殊处理。
     """
-    if len(goal_hosts) <= 1:
-        return goal_hosts, goal_subnets
-
-    has_host_2_0 = (2, 0) in goal_hosts
-    other_hosts = goal_hosts - {(2, 0)}
-
-    if has_host_2_0 and len(other_hosts) == 1:
-        # (2,0) + 另一个主机：按概率选择
-        if random.random() < 0.4:
-            chosen = {(2, 0)}
-        else:
-            chosen = other_hosts
-    else:
-        # 其他情况：随机选一台
-        chosen = {random.choice(list(goal_hosts))}
-
-    chosen_subnets = {s for s, h in chosen}
-    return chosen, chosen_subnets
+    # 直接返回输入，不再需要特殊处理
+    return goal_hosts, goal_subnets
 
 
 def collect_trajectory(
@@ -336,10 +318,9 @@ def collect_trajectory(
 
     obs, info = env.reset()
 
-    # 随机化目标选择：最终目标主机只有一台
+    # 随机化目标选择：(2,0)已在环境生成时移除，只剩下随机目标主机
     # - 单个敏感主机：直接作为目标
-    # - (2,0) + 另一个主机：40%概率选(2,0)，60%概率选另一个
-    # - 其他多个主机：随机选一台
+    # - 多个主机：随机选一台
     goal_hosts = info.get("goal_hosts", set())
     raw_goal_hosts = {(int(s), int(h)) for (s, h) in info.get("goal_hosts", set())}
     raw_goal_subnets = {int(s) for s in info.get("goal_subnets", set())}

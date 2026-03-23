@@ -402,7 +402,11 @@ class POMDPMultiPathNasimEnv(gym.Env):
 
             goal_hosts = set()
             for addr in network.sensitive_addresses:
-                goal_hosts.add((int(addr[0]), int(addr[1])))
+                s, h = int(addr[0]), int(addr[1])
+                # 跳过固定敏感主机 (2,0)，只保留随机目标主机
+                if (s, h) == (2, 0):
+                    continue
+                goal_hosts.add((s, h))
 
             goal_subnets = {subnet for subnet, _ in goal_hosts}
             return {
@@ -493,6 +497,10 @@ def make_random_nasim_pomdp_multipath_env(
         seed=scenario_seed,
         **gen_params,
     )
+
+    # 移除固定敏感主机 (2,0)，只保留随机目标主机，确保目标始终随机且唯一
+    if (2, 0) in base_env.scenario.sensitive_hosts:
+        del base_env.scenario.sensitive_hosts[(2, 0)]
 
     # 包装为 Multi-path POMDP 环境
     env = POMDPMultiPathNasimEnv(

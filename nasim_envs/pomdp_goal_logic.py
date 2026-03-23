@@ -6,8 +6,6 @@ from typing import Iterable
 
 
 FAR_GOAL_SUBNETS = {4, 5}
-SPECIAL_HOST_2_0 = (2, 0)
-SPECIAL_HOST_2_0_PROB = 0.3
 
 
 def _normalize_depths(subnet_depths: Mapping[int, float] | Iterable[float] | None) -> dict[int, float]:
@@ -40,15 +38,11 @@ def apply_special_final_goal_host_selection(
     final_goal_hosts: set[tuple[int, int]],
     rng: random.Random | None = None,
 ) -> set[tuple[int, int]]:
-    final_goal_hosts = {(int(subnet), int(host)) for (subnet, host) in final_goal_hosts}
-    if len(final_goal_hosts) != 2 or SPECIAL_HOST_2_0 not in final_goal_hosts:
-        return final_goal_hosts
+    """标准化目标主机集合。
 
-    other_host = next(iter(final_goal_hosts - {SPECIAL_HOST_2_0}))
-    chooser = rng if rng is not None else random
-    if chooser.random() < SPECIAL_HOST_2_0_PROB:
-        return {SPECIAL_HOST_2_0}
-    return {other_host}
+    (2,0) 已在环境生成时移除，不再需要特殊处理，只做类型标准化。
+    """
+    return {(int(subnet), int(host)) for (subnet, host) in final_goal_hosts}
 
 
 def resolve_final_goal_targets(
