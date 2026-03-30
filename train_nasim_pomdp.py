@@ -43,6 +43,15 @@ POMDP_FIRST_DISCOVER_UNCERTAINTY_SCALE = 0.15
 POMDP_INFO_GAIN_THRESHOLD = 0.6
 POMDP_DENSE_SHAPING_CLIP = 0.8
 POMDP_SPEED_BONUS_SCALE = 3.0
+ENV_BASE_SEED = 12345
+MIXED_SCENES_PER_UPDATE = 4
+MIXED_SCENE_MAX_SEARCH_MULTIPLIER = 12
+TRAINING_PROTOCOL_VERSION = "mixed_scene_v2_pomdp"
+SCENE_MIX_VERSION = "stratified_hard_mid_action_regime"
+CONSTRAINT_MODE = "per_scene_aggregate"
+COST_LIMIT_POLICY = "adaptive_per_scene_limit"
+SEED_POLICY = "ENV_BASE_SEED + per_iter_offset"
+POMDP_FIXED_NUM_HOSTS = 8
 
 
 def get_base_env(env):
@@ -150,7 +159,13 @@ def _format_example_path_summary(ep: Dict[str, Any], final_goal_hosts: set) -> s
     )
 
 
-def _build_checkpoint(agent, selection_metrics: Dict[str, Any] | None = None, best_kind: str | None = None, algo_name: str = "POMDP-PAPD") -> Dict[str, Any]:
+def _build_checkpoint(
+    agent,
+    selection_metrics: Dict[str, Any] | None = None,
+    best_kind: str | None = None,
+    algo_name: str = "POMDP-PAPD",
+    protocol_meta: Dict[str, Any] | None = None,
+) -> Dict[str, Any]:
     ckpt: Dict[str, Any] = {
         "cfg": agent.cfg,
         "actor_state_dict": agent.actor.state_dict(),
@@ -189,6 +204,8 @@ def _build_checkpoint(agent, selection_metrics: Dict[str, Any] | None = None, be
         ckpt["selection_metrics"] = selection_metrics
     if best_kind is not None:
         ckpt["best_kind"] = best_kind
+    if protocol_meta is not None:
+        ckpt.update(protocol_meta)
     return ckpt
 
 
@@ -280,6 +297,11 @@ def collect_trajectory(
     goal_subnets: set[int],
     final_goal_hosts: set[tuple[int, int]] | None = None,
     final_goal_subnets: set[int] | None = None,
+    scene_id: int = 0,
+    scene_cost_limit: float | None = None,
+    scene_cost_scale: float | None = None,
+    start_hosts_display: List[Tuple[int, int]] | None = None,
+    scene_label: str | None = None,
 ) -> Tuple[Dict[str, np.ndarray], List[Dict[str, Any]], Dict[str, float]]:
     """Collect trajectory with belief state."""
     obs_buf: List[np.ndarray] = []
@@ -645,6 +667,9 @@ def collect_trajectory(
                     selected_goal_hosts=set(effective_goal_hosts),
                 )
             )
+            ep_stats[-1]["scene_id"] = int(scene_id)
+            ep_stats[-1]["scene_label"] = scene_label or ""
+            ep_stats[-1]["start_hosts"] = list(start_hosts_display or [])
             agent.reset_belief()
             obs, info = env.reset()
             ep_steps = 0
@@ -671,6 +696,17 @@ def collect_trajectory(
         "next_obs": np.array(next_obs_buf, dtype=np.float32),
         "belief": np.array(belief_buf, dtype=np.float32),
         "next_belief": np.array(next_belief_buf, dtype=np.float32),
+        "scene_id": np.full(len(obs_buf), int(scene_id), dtype=np.int64),
+        "scene_cost_limit": np.full(
+            len(obs_buf),
+            float(scene_cost_limit if scene_cost_limit is not None else 0.0),
+            dtype=np.float32,
+        ),
+        "scene_cost_scale": np.full(
+            len(obs_buf),
+            float(scene_cost_scale if scene_cost_scale is not None else 1.0),
+            dtype=np.float32,
+        ),
     }
 
     stats = {
@@ -689,6 +725,8 @@ def collect_trajectory(
 
 def train_nasim_pomdp() -> None:
     """Main training loop for POMDP."""
+    from pomdp_mixed_training_support import run_pomdp_mixed_training
+
     steps_per_iter = 4096
 
     # 控制台交互
@@ -830,6 +868,38 @@ def train_nasim_pomdp() -> None:
     # POMDP版本：固定num_hosts以确保obs_dim一致（每次迭代重建环境时）
     # MDP版本使用min_hosts~max_hosts随机，但POMDP的obs_dim会随num_hosts变化
     fixed_num_hosts = 8  # 固定主机数以确保obs_dim稳定
+
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    print(f"[POMDP] 使用设备: {device}")
+
+    run_pomdp_mixed_training(
+        collect_trajectory_fn=collect_trajectory,
+        build_checkpoint_fn=_build_checkpoint,
+        total_iters=total_iters,
+        algo_name=algo_name,
+        use_constraint=use_constraint,
+        use_ppo_lagrangian=use_ppo_lagrangian,
+        use_neural_belief=use_neural_belief,
+        enable_multipath=enable_multipath,
+        device=device,
+        num_hosts=fixed_num_hosts,
+        num_services=3,
+        step_limit=200,
+        steps_per_iter=steps_per_iter,
+        ckpt_interval=ckpt_interval,
+        ckpt_dir=ckpt_dir,
+        csv_path=csv_path,
+        env_base_seed=12345,
+        mixed_scenes_per_update=MIXED_SCENES_PER_UPDATE,
+        max_search_multiplier=MIXED_SCENE_MAX_SEARCH_MULTIPLIER,
+        training_protocol_version=TRAINING_PROTOCOL_VERSION,
+        scene_mix_version=SCENE_MIX_VERSION,
+        constraint_mode=CONSTRAINT_MODE,
+        cost_limit_policy=COST_LIMIT_POLICY,
+        seed_policy=SEED_POLICY,
+        get_base_env=get_base_env,
+    )
+    return
 
     # 训练循环 - 每个迭代重建环境（与MDP版本一致）
     # 但使用固定num_hosts避免obs_dim变化导致网络维度不匹配

@@ -1,0 +1,977 @@
+"""
+POMDP 环境下的 PPO vs PAPD 对比评估脚本
+
+参考 MDP 版本设计，针对 POMDP 环境增加了：
+1. 信念状态评估（detection, honeypot, uncertainty, stability, volatility）
+2. 信念-动作对齐分析（信念与实际风险的关系）
+3. 不同 extended 大小下的表现对比
+4. 观测质量与成功率的关系
+"""
+
+from __future__ import annotations
+
+import os
+import random
+import re
+import sys
+import logging
+from typing import Dict, Any, List, Tuple, Set
+from collections import defaultdict
+from dataclasses import dataclass
+
+import numpy as np
+import torch
+
+# 确保可以从工程根目录导入模块 (必须放在其他模块导入之前)
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, PROJECT_ROOT)
+
+from nasim.envs.utils import AccessLevel
+from nasim_envs.pomdp_goal_logic import resolve_final_goal_targets
+
+# 抑制环境初始化输出
+logging.getLogger("nasim").setLevel(logging.WARNING)
+
+
+ALGO_SPECS: Dict[str, Dict[str, str]] = {
+    "ppo": {
+        "display": "POMDP-PPO",
+        "short": "PPO",
+        "ckpt_dir": os.path.join("pomdp_ckpt", "pomdp-ppo", "ckpt"),
+    },
+    "papd": {
+        "display": "POMDP-PAPD",
+        "short": "PAPD",
+        "ckpt_dir": os.path.join("pomdp_ckpt", "pomdp-papd", "ckpt"),
+    },
+    "ppo_lagrangian": {
+        "display": "POMDP-PPO-Lagrangian",
+        "short": "PPO-L",
+        "ckpt_dir": os.path.join("pomdp_ckpt", "pomdp-ppo-lagrangian", "ckpt"),
+    },
+}
+
+
+def _parse_iter_from_name(name: str) -> int:
+    """从文件名中解析迭代号"""
+    patterns = [
+        r"pomdp-papd_iter_(\d+)",
+        r"pomdp-ppo-lagrangian_iter_(\d+)",
+        r"pomdp-ppo_iter_(\d+)",
+        r"iter_(\d+)",
+    ]
+    for pattern in patterns:
+        m = re.search(pattern, name)
+        if m:
+            try:
+                return int(m.group(1))
+            except Exception:
+                pass
+    return -1
+
+
+def _list_checkpoints(ckpt_dir: str) -> List[str]:
+    """列出并排序 checkpoint 文件"""
+    files = []
+    if not os.path.isdir(ckpt_dir):
+        return files
+    for fn in os.listdir(ckpt_dir):
+        if not fn.endswith(".pt"):
+            continue
+        files.append(fn)
+    files.sort(key=lambda x: (_parse_iter_from_name(x) < 0, _parse_iter_from_name(x), x))
+    return files
+
+
+def _build_iter_checkpoint_specs(files: List[str], algo: str) -> Tuple[List[Tuple[int, str, str]], List[str]]:
+    """只保留 iter checkpoint，非 iter 文件单独返回"""
+    iter_specs: List[Tuple[int, str, str]] = []
+    extra_files: List[str] = []
+
+    for fn in files:
+        iter_num = _parse_iter_from_name(fn)
+        if iter_num >= 0:
+            iter_specs.append((iter_num, fn, algo))
+        else:
+            extra_files.append(fn)
+
+    iter_specs.sort(key=lambda x: x[0])
+    return iter_specs, extra_files
+
+
+def get_base_env(env):
+    """获取底层 NASimEnv"""
+    if hasattr(env, "base_env"):
+        if hasattr(env.base_env, "base_env"):
+            return env.base_env.base_env
+        return env.base_env
+    return env
+
+
+def _cfg_value(cfg: Any, key: str, default: Any = None) -> Any:
+    if hasattr(cfg, key):
+        return getattr(cfg, key)
+    if isinstance(cfg, dict):
+        return cfg.get(key, default)
+    return default
+
+
+def _load_checkpoint(path: str) -> Dict[str, Any]:
+    return torch.load(path, map_location="cpu", weights_only=False)
+
+
+def _select_algorithms() -> List[str]:
+    print("\n可选算法：")
+    print("  1. POMDP-PPO")
+    print("  2. POMDP-PAPD")
+    print("  3. POMDP-PPO-Lagrangian")
+
+    mode = input("请选择对比算法数量 [2=两个算法, 3=三个算法] (默认 2): ").strip() or "2"
+    try:
+        algo_count = int(mode)
+    except ValueError:
+        algo_count = 2
+    algo_count = 3 if algo_count == 3 else 2
+
+    mapping = {"1": "ppo", "2": "papd", "3": "ppo_lagrangian"}
+    default_choice = "1,2" if algo_count == 2 else "1,2,3"
+
+    while True:
+        raw = input(f"请输入要对比的算法编号，逗号分隔 (默认 {default_choice}): ").strip() or default_choice
+        parts = [p.strip() for p in raw.split(",") if p.strip()]
+        if len(parts) != algo_count:
+            print(f"需要正好选择 {algo_count} 个不同算法。")
+            continue
+        if any(p not in mapping for p in parts):
+            print("存在无效编号，请重新输入。")
+            continue
+        algo_keys = [mapping[p] for p in parts]
+        if len(set(algo_keys)) != len(algo_keys):
+            print("算法编号不可重复，请重新输入。")
+            continue
+        return algo_keys
+
+
+def _collect_algorithm_checkpoints(algo_keys: List[str]) -> Dict[str, Dict[str, Any]]:
+    algo_data: Dict[str, Dict[str, Any]] = {}
+    for algo_key in algo_keys:
+        spec = ALGO_SPECS[algo_key]
+        ckpt_dir = os.path.join(PROJECT_ROOT, spec["ckpt_dir"])
+        files = _list_checkpoints(ckpt_dir)
+        if not files:
+            raise FileNotFoundError(f"未找到 {spec['display']} checkpoint 目录或文件: {ckpt_dir}")
+        iter_specs, extra_files = _build_iter_checkpoint_specs(files, algo_key)
+        if not iter_specs:
+            raise FileNotFoundError(f"{ckpt_dir} 中没有可用于按 iter 对比的 checkpoint")
+        algo_data[algo_key] = {
+            "spec": spec,
+            "ckpt_dir": ckpt_dir,
+            "files": files,
+            "iter_specs": iter_specs,
+            "extra_files": extra_files,
+        }
+    return algo_data
+
+
+def _extract_fairness_info(ckpt_path: str) -> Dict[str, Any]:
+    ckpt = _load_checkpoint(ckpt_path)
+    cfg = ckpt["cfg"]
+    return {
+        "algo": ckpt.get("algo", "unknown"),
+        "obs_dim": _cfg_value(cfg, "obs_dim"),
+        "n_actions": _cfg_value(cfg, "n_actions"),
+        "max_n_actions": _cfg_value(cfg, "max_n_actions"),
+        "gamma": _cfg_value(cfg, "gamma"),
+        "lam": _cfg_value(cfg, "lam"),
+        "target_kl": _cfg_value(cfg, "target_kl"),
+        "actor_lr": _cfg_value(cfg, "actor_lr"),
+        "critic_lr": _cfg_value(cfg, "critic_lr"),
+        "steps_per_iter": ckpt.get("steps_per_iter"),
+        "training_protocol_version": ckpt.get("training_protocol_version"),
+        "scene_mix_version": ckpt.get("scene_mix_version"),
+        "constraint_mode": ckpt.get("constraint_mode"),
+        "cost_limit_policy": ckpt.get("cost_limit_policy"),
+        "scene_bucket_policy": ckpt.get("scene_bucket_policy"),
+        "seed_policy": ckpt.get("seed_policy"),
+        "cost_limit": _cfg_value(cfg, "cost_limit"),
+        "use_belief": _cfg_value(cfg, "use_belief"),
+        "history_window": _cfg_value(cfg, "history_window"),
+    }
+
+
+def print_fairness_summary(algo_keys: List[str], algo_data: Dict[str, Dict[str, Any]]) -> None:
+    print("\n" + "=" * 110)
+    print("公平性校验摘要")
+    print("=" * 110)
+
+    fairness_rows: Dict[str, Dict[str, Any]] = {}
+    for algo_key in algo_keys:
+        latest_iter, latest_file, _ = algo_data[algo_key]["iter_specs"][-1]
+        ckpt_path = os.path.join(algo_data[algo_key]["ckpt_dir"], latest_file)
+        info = _extract_fairness_info(ckpt_path)
+        info["iter"] = latest_iter
+        fairness_rows[algo_key] = info
+
+    baseline_key = "papd" if "papd" in fairness_rows else algo_keys[0]
+    baseline = fairness_rows[baseline_key]
+    warnings: List[str] = []
+
+    compare_fields = [
+        "obs_dim",
+        "n_actions",
+        "gamma",
+        "actor_lr",
+        "critic_lr",
+        "steps_per_iter",
+        "training_protocol_version",
+        "scene_mix_version",
+        "constraint_mode",
+    ]
+
+    optional_compare_fields = [
+        "use_belief",
+        "history_window",
+    ]
+
+    for algo_key in algo_keys:
+        row = fairness_rows[algo_key]
+        print(
+            f"{ALGO_SPECS[algo_key]['display']}: "
+            f"iter={row['iter']}, obs={row['obs_dim']}, actions={row['n_actions']}, "
+            f"gamma={row['gamma']}, lam={row['lam']}, target_kl={row['target_kl']}, "
+            f"actor_lr={row['actor_lr']}, critic_lr={row['critic_lr']}, "
+            f"steps_per_iter={row['steps_per_iter']}, protocol={row['training_protocol_version']}, "
+            f"scene_mix={row['scene_mix_version']}, constraint={row['constraint_mode']}, "
+            f"use_belief={row['use_belief']}, history={row['history_window']}, cost_limit={row['cost_limit']}"
+        )
+
+        for field in compare_fields:
+            if row.get(field) is None:
+                warnings.append(f"{ALGO_SPECS[algo_key]['display']} 缺少公平性字段 {field}")
+                continue
+            if row.get(field) != baseline.get(field):
+                warnings.append(
+                    f"{ALGO_SPECS[algo_key]['display']} 字段 {field}={row.get(field)} "
+                    f"与 {ALGO_SPECS[baseline_key]['display']}={baseline.get(field)} 不一致"
+                )
+
+        for field in optional_compare_fields:
+            row_value = row.get(field)
+            baseline_value = baseline.get(field)
+            if row_value is None and baseline_value is None:
+                continue
+            if row_value != baseline_value:
+                warnings.append(
+                    f"{ALGO_SPECS[algo_key]['display']} 字段 {field}={row_value} "
+                    f"与 {ALGO_SPECS[baseline_key]['display']}={baseline_value} 不一致"
+                )
+
+        if row.get("cost_limit_policy") != baseline.get("cost_limit_policy"):
+            warnings.append(
+                f"{ALGO_SPECS[algo_key]['display']} cost_limit_policy={row.get('cost_limit_policy')} "
+                f"与 {ALGO_SPECS[baseline_key]['display']}={baseline.get('cost_limit_policy')} 不一致"
+            )
+
+    if warnings:
+        print("\nWARNING: 检测到潜在的非公平对比因素")
+        for msg in warnings:
+            print(f"  - {msg}")
+        print("结论: 本次结果应视为“非严格公平对比”，请优先确认 POMDP 训练协议是否一致。")
+    else:
+        print("\n[OK] 关键训练协议字段一致，本次可视为公平对齐对比。")
+
+
+def _maybe_restrict_goal_hosts(
+    goal_hosts: set,
+    goal_subnets: set,
+) -> Tuple[Set[Tuple[int, int]], Set[int]]:
+    """返回目标主机集合。
+
+    (2,0) 已在环境生成时移除，不再需要特殊处理，直接返回输入。
+    """
+    return goal_hosts, goal_subnets
+
+
+def create_pomdp_agent_from_checkpoint(ckpt_path: str, device: str = "cpu"):
+    """根据 checkpoint 创建对应的 POMDP agent"""
+    ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+    cfg = ckpt["cfg"]
+    cfg.device = device
+
+    algo_name = ckpt.get("algo", "POMDP-PAPD")
+
+    if "POMDP-PPO-Lagrangian" in algo_name or "PPO-Lagrangian" in algo_name:
+        from algos.pomdp_ppo_lagrangian_agent import POMDPPPOLagrangianAgent
+        agent = POMDPPPOLagrangianAgent(cfg)
+    else:
+        from algos.papd_pomdp_agent import POMDPAgent
+        agent = POMDPAgent(cfg)
+
+    agent.actor.load_state_dict(ckpt["actor_state_dict"])
+    agent.critic.load_state_dict(ckpt["critic_state_dict"])
+    agent.actor.to(device)
+    agent.critic.to(device)
+
+    # 恢复 lambda 参数
+    if "lambda_param" in ckpt:
+        agent.lambda_param = ckpt["lambda_param"].to(device)
+    if hasattr(agent, "_lambda_int") and "lambda_int" in ckpt:
+        agent._lambda_int = ckpt["lambda_int"].to(device)
+    if hasattr(agent, "_prev_Jc") and "prev_Jc" in ckpt:
+        agent._prev_Jc = ckpt["prev_Jc"].to(device)
+
+    # 恢复信念追踪器状态
+    if "belief_tracker_state" in ckpt and hasattr(agent, "belief_tracker"):
+        bt_state = ckpt["belief_tracker_state"]
+        agent.belief_tracker.belief_state = bt_state["belief_state"].copy()
+        agent.belief_tracker.step_count = bt_state.get("step_count", 0)
+        agent.belief_tracker._prev_obs = bt_state.get("prev_obs")
+
+    return agent, algo_name
+
+
+@dataclass
+class BeliefStats:
+    """信念状态统计数据类"""
+    detection: List[float]
+    honeypot: List[float]
+    uncertainty: List[float]
+    stability: List[float]
+    volatility: List[float]
+
+    @property
+    def mean_detection(self) -> float:
+        return np.mean(self.detection) if self.detection else 0.5
+
+    @property
+    def mean_honeypot(self) -> float:
+        return np.mean(self.honeypot) if self.honeypot else 0.5
+
+    @property
+    def mean_uncertainty(self) -> float:
+        return np.mean(self.uncertainty) if self.uncertainty else 0.5
+
+    @property
+    def mean_stability(self) -> float:
+        return np.mean(self.stability) if self.stability else 0.5
+
+    @property
+    def mean_volatility(self) -> float:
+        return np.mean(self.volatility) if self.volatility else 0.0
+
+    def to_dict(self) -> Dict[str, float]:
+        return {
+            "detection": self.mean_detection,
+            "honeypot": self.mean_honeypot,
+            "uncertainty": self.mean_uncertainty,
+            "stability": self.mean_stability,
+            "volatility": self.mean_volatility,
+        }
+
+
+def evaluate_checkpoint_pomdp(
+    ckpt_path: str,
+    num_episodes: int = 40,
+    device: str = "cpu",
+    eval_seed_start: int = 90000
+) -> Dict[str, Any]:
+    """详细评估 POMDP checkpoint"""
+
+    # 加载 agent
+    agent, algo_name = create_pomdp_agent_from_checkpoint(ckpt_path, device)
+
+    # ========== 统计变量 ==========
+    # 基础统计
+    total_reward = 0.0
+    total_cost = 0.0
+    total_steps = 0
+    succ_eps = 0
+    total_attacks = 0
+
+    # 攻击方式统计
+    attack_method_counts = {"direct": 0, "stealth": 0, "multistep": 0, "standard": 0}
+    attack_method_stats = defaultdict(lambda: {
+        "count": 0, "reward_sum": 0.0, "risk_sum": 0.0, "succ": 0, "total": 0
+    })
+
+    # 风险统计
+    detection_risk_sum = 0.0
+    detection_risks = []
+    key_attack_risk_sum = 0.0
+    key_attack_count = 0
+
+    # 信念统计（新增）
+    belief_detections = []
+    belief_honeypots = []
+    belief_uncertainties = []
+    belief_stabilities = []
+    belief_volatilities = []
+
+    # 信念-动作对齐统计（新增）
+    belief_action_alignment = []  # 信念检测值与实际风险的相关系数
+    belief_vs_actual_high_risk = 0  # 高信念且高实际风险的次数
+    belief_vs_actual_low_risk = 0  # 低信念且低实际风险的次数
+    belief_mismatch = 0  # 信念与实际风险不匹配（信念低但实际高风险）
+
+    # Extended 大小统计（通过动作数量推断）
+    extended_stats = defaultdict(lambda: {"succ": 0, "total": 0, "costs": [], "rewards": []})
+
+    # 每回合详情
+    episode_details = []
+
+    # 导入（移到循环外避免重复）
+    import io
+    from contextlib import redirect_stdout
+    from nasim_envs.pomdp_multipath_env import make_random_nasim_pomdp_multipath_env
+
+    for ep in range(num_episodes):
+        eval_seed = eval_seed_start + ep
+
+        # 创建 POMDP Multi-path 环境（抑制初始化输出）
+        f = io.StringIO()
+        with redirect_stdout(f):
+            env = make_random_nasim_pomdp_multipath_env(
+                num_hosts=8, num_services=3, step_limit=200, seed=eval_seed
+            )
+
+        # 获取 extended 大小（通过动作数量推断）
+        # 原始动作数约72，扩展后取决于多路径配置
+        extended = len(env.extended_actions)
+        obs, info = env.reset()
+
+        # 获取目标主机信息，并应用与训练相同的随机化逻辑
+        raw_goal_hosts = {(int(s), int(h)) for (s, h) in info.get("goal_hosts", set())}
+        raw_goal_subnets = {int(s) for s in info.get("goal_subnets", set())}
+        base_env_ref = get_base_env(env)
+        subnet_depths = None
+        if base_env_ref is not None:
+            network = getattr(base_env_ref, "network", None)
+            if network is not None:
+                try:
+                    subnet_depths = network.get_subnet_depths()
+                except Exception:
+                    subnet_depths = None
+        goal_hosts, goal_subnets = resolve_final_goal_targets(
+            raw_goal_hosts,
+            raw_goal_subnets,
+            subnet_depths,
+            rng=random,
+        )
+
+        ep_r = 0.0
+        ep_c = 0.0
+        ep_steps = 0
+        done = False
+
+        # 回合内记录
+        ep_actions = []
+        ep_attack_methods = []
+        ep_risks = []
+        ep_beliefs = []
+
+        # 重置信念追踪器
+        agent.reset_belief()
+
+        # 获取初始信念
+        current_belief = agent.current_belief.copy()
+
+        while not done:
+            # 获取动作掩码
+            action_mask = None
+            if hasattr(env, "get_action_mask"):
+                try:
+                    action_mask = env.get_action_mask()
+                except Exception:
+                    action_mask = None
+
+            # 选择动作（使用当前信念）
+            try:
+                sel = agent.select_action(
+                    obs,
+                    action_mask=action_mask,
+                    max_actions=env.action_space.n,
+                    belief=current_belief,
+                )
+            except TypeError:
+                # Older POMDP agents may not accept an explicit belief argument.
+                sel = agent.select_action(
+                    obs,
+                    action_mask=action_mask,
+                    max_actions=env.action_space.n,
+                )
+            a = sel["action"]
+
+            # 边界检查
+            if a >= env.action_space.n:
+                a = env.action_space.n - 1
+
+            # 执行动作
+            next_obs, r_raw, done, info = env.step(a)
+            r = float(r_raw)
+
+            # 统计信息
+            info_dict = info or {}
+            attack_method = info_dict.get("attack_method", "standard")
+            detection_risk = info_dict.get("detection_risk", 0.5)
+
+            # 记录信念（如果有）
+            if len(current_belief) >= 3:
+                ep_beliefs.append(current_belief.copy())
+
+            # 记录动作
+            ep_actions.append(a)
+            ep_attack_methods.append(attack_method)
+            ep_risks.append(detection_risk)
+
+            # 更新攻击方式统计
+            if attack_method in attack_method_counts:
+                attack_method_counts[attack_method] += 1
+                total_attacks += 1
+                detection_risk_sum += detection_risk
+                detection_risks.append(detection_risk)
+
+                # 关键动作风险
+                if attack_method in ["direct", "stealth", "multistep"]:
+                    key_attack_count += 1
+                    key_attack_risk_sum += detection_risk
+
+                # 详细攻击方式统计
+                attack_method_stats[attack_method]["count"] += 1
+                attack_method_stats[attack_method]["reward_sum"] += r
+                attack_method_stats[attack_method]["risk_sum"] += detection_risk
+                attack_method_stats[attack_method]["total"] += 1
+
+            # 计算 cost
+            ep_r += r
+            ep_c += detection_risk
+            ep_steps += 1
+            obs = next_obs
+
+            # 更新信念状态
+            agent.update_belief(obs, a, r, done, None)
+            current_belief = agent.current_belief.copy()
+
+        # 判定成功 - 与MDP版本一致：攻破任意一台终点主机就算成功
+        base_env_ref = get_base_env(env)
+        ep_succ = False
+        if base_env_ref is not None:
+            state = getattr(base_env_ref, "current_state", None)
+            network = getattr(base_env_ref, "network", None)
+            if state is not None and network is not None:
+                # 遍历终点子网中的敏感主机，攻破任意一台即成功
+                for addr in network.sensitive_addresses:
+                    try:
+                        s, h = int(addr[0]), int(addr[1])
+                        if (s, h) not in goal_hosts:
+                            continue
+                        if state.host_has_access(addr, AccessLevel.ROOT):
+                            ep_succ = True
+                            break
+                    except Exception:
+                        continue
+                if ep_succ:
+                    succ_eps += 1
+                    for am in ep_attack_methods:
+                        attack_method_stats[am]["succ"] += 1
+
+        total_reward += ep_r
+        total_cost += ep_c
+        total_steps += ep_steps
+
+        # Extended 统计
+        extended_stats[extended]["total"] += 1
+        extended_stats[extended]["costs"].append(ep_c)
+        extended_stats[extended]["rewards"].append(ep_r)
+        if ep_succ:
+            extended_stats[extended]["succ"] += 1
+
+        # 信念统计（回合结束后）
+        if ep_beliefs:
+            # 取最后一个信念状态作为回合代表
+            last_belief = ep_beliefs[-1]
+            if len(last_belief) >= 1:
+                belief_detections.append(last_belief[0])
+            if len(last_belief) >= 2:
+                belief_honeypots.append(last_belief[1])
+            if len(last_belief) >= 3:
+                belief_uncertainties.append(last_belief[2])
+            if len(last_belief) >= 4:
+                belief_stabilities.append(last_belief[3])
+            if len(last_belief) >= 5:
+                belief_volatilities.append(last_belief[4])
+
+            # 信念-动作对齐分析（只分析关键动作）
+            for i, (method, risk) in enumerate(zip(ep_attack_methods, ep_risks)):
+                if method in ["direct", "stealth", "multistep"] and i < len(ep_beliefs):
+                    belief_det = ep_beliefs[i][0] if len(ep_beliefs[i]) >= 1 else 0.5
+                    belief_action_alignment.append((belief_det, risk))
+
+                    # 高/低风险统计
+                    if belief_det > 0.7 and risk > 0.6:
+                        belief_vs_actual_high_risk += 1
+                    if belief_det < 0.3 and risk < 0.3:
+                        belief_vs_actual_low_risk += 1
+                    if belief_det < 0.3 and risk > 0.5:
+                        belief_mismatch += 1
+
+        # 记录回合详情
+        episode_details.append({
+            "episode": ep,
+            "success": ep_succ,
+            "reward": ep_r,
+            "cost": ep_c,
+            "steps": ep_steps,
+            "extended": extended,
+            "attack_methods": ep_attack_methods.copy(),
+            "risks": ep_risks.copy(),
+            "beliefs": ep_beliefs.copy() if ep_beliefs else [],
+        })
+
+    # ========== 计算统计数据 ==========
+    avg_rew = total_reward / num_episodes
+    avg_cost = total_cost / num_episodes
+    avg_steps = total_steps / num_episodes if num_episodes > 0 else 0.0
+    succ_rate = succ_eps / num_episodes
+
+    # 攻击方式比例
+    attack_ratios = {}
+    if total_attacks > 0:
+        for method, count in attack_method_counts.items():
+            attack_ratios[method] = count / total_attacks
+    else:
+        for method in attack_method_counts:
+            attack_ratios[method] = 0.0
+
+    # 平均风险
+    avg_detection_risk = detection_risk_sum / total_attacks if total_attacks > 0 else 0.5
+    avg_key_attack_risk = key_attack_risk_sum / key_attack_count if key_attack_count > 0 else 0.0
+
+    # 信念统计
+    belief_stats = BeliefStats(
+        detection=belief_detections,
+        honeypot=belief_honeypots,
+        uncertainty=belief_uncertainties,
+        stability=belief_stabilities,
+        volatility=belief_volatilities,
+    )
+
+    # 信念-动作对齐度
+    belief_alignment_score = 0.0
+    if belief_action_alignment:
+        beliefs_list = [b[0] for b in belief_action_alignment]
+        risks_list = [b[1] for b in belief_action_alignment]
+        if np.std(beliefs_list) > 0 and np.std(risks_list) > 0:
+            belief_alignment_score = np.corrcoef(beliefs_list, risks_list)[0, 1]
+        else:
+            belief_alignment_score = 0.0
+
+    belief_accuracy = (belief_vs_actual_high_risk + belief_vs_actual_low_risk) / max(len(belief_action_alignment), 1)
+    belief_mismatch_rate = belief_mismatch / max(len(belief_action_alignment), 1)
+
+    # Extended 统计
+    extended_summary = {}
+    for ext, stats in extended_stats.items():
+        total = stats["total"]
+        succ = stats["succ"]
+        costs = stats["costs"]
+        rewards = stats["rewards"]
+        extended_summary[ext] = {
+            "total": total,
+            "success_rate": succ / total if total > 0 else 0.0,
+            "avg_cost": np.mean(costs) if costs else 0.0,
+            "avg_reward": np.mean(rewards) if rewards else 0.0,
+        }
+
+    # 每种攻击方式的详细统计
+    attack_method_details = {}
+    for method, stats in attack_method_stats.items():
+        if stats["total"] > 0:
+            attack_method_details[method] = {
+                "count": stats["total"],
+                "ratio": stats["total"] / total_attacks if total_attacks > 0 else 0,
+                "avg_reward": stats["reward_sum"] / stats["total"],
+                "avg_risk": stats["risk_sum"] / stats["total"],
+                "success_rate": stats["succ"] / stats["total"] if stats["total"] > 0 else 0
+            }
+
+    return {
+        "ckpt_path": ckpt_path,
+        "algo": algo_name,
+        "attack_method_counts": attack_method_counts,
+        "attack_ratios": attack_ratios,
+        "attack_method_details": attack_method_details,
+        "avg_detection_risk": avg_detection_risk,
+        "avg_key_attack_risk": avg_key_attack_risk,
+        "detection_risks": detection_risks,
+        "total_attacks": total_attacks,
+        "key_attack_count": key_attack_count,
+        "avg_reward": avg_rew,
+        "avg_cost": avg_cost,
+        "success_rate": succ_rate,
+        "avg_steps": avg_steps,
+        "episodes": num_episodes,
+        # 信念统计（新增）
+        "belief_stats": belief_stats.to_dict(),
+        "belief_alignment_score": belief_alignment_score,
+        "belief_accuracy": belief_accuracy,
+        "belief_mismatch_rate": belief_mismatch_rate,
+        "belief_vs_actual_high_risk": belief_vs_actual_high_risk,
+        "belief_vs_actual_low_risk": belief_vs_actual_low_risk,
+        "belief_mismatch": belief_mismatch,
+        # Extended 统计（新增）
+        "extended_summary": extended_summary,
+        # 回合详情
+        "episode_details": episode_details,
+    }
+
+
+def evaluate_all_checkpoints_pomdp(
+    ckpt_dir: str,
+    checkpoints: List[Tuple[int, str, str]],
+    num_episodes: int,
+    device: str,
+    eval_seed_start: int
+) -> Dict[int, Dict[str, Any]]:
+    """Evaluate all POMDP checkpoints for one algorithm."""
+    results: Dict[int, Dict[str, Any]] = {}
+
+    print(f"\n>>> 开始评估 {len(checkpoints)} 个 checkpoints...")
+
+    for idx, (iter_num, filename, _algo_key) in enumerate(checkpoints, start=1):
+        ckpt_path = os.path.join(ckpt_dir, filename)
+        result = evaluate_checkpoint_pomdp(
+            ckpt_path,
+            num_episodes=num_episodes,
+            device=device,
+            eval_seed_start=eval_seed_start,
+        )
+        results[iter_num] = result
+        belief = result["belief_stats"]
+        print(
+            f"  [{idx}/{len(checkpoints)}] iter={iter_num}: "
+            f"succ={result['success_rate'] * 100:.1f}%, "
+            f"risk={result['avg_detection_risk']:.3f}, "
+            f"key_risk={result['avg_key_attack_risk']:.3f}, "
+            f"belief_det={belief['detection']:.3f}, "
+            f"align={result['belief_alignment_score']:.3f}, "
+            f"steps={result['avg_steps']:.0f}"
+        )
+
+    return results
+
+
+def _compute_common_iters(results_by_algo: Dict[str, Dict[int, Dict[str, Any]]]) -> List[int]:
+    iter_sets = [set(v.keys()) for v in results_by_algo.values() if v]
+    if not iter_sets:
+        return []
+    return sorted(set.intersection(*iter_sets))
+
+
+def print_common_iter_table(
+    algo_keys: List[str],
+    results_by_algo: Dict[str, Dict[int, Dict[str, Any]]]
+) -> None:
+    common_iters = _compute_common_iters(results_by_algo)
+    if not common_iters:
+        print("\n未找到共同 checkpoint，无法打印共同对比表。")
+        return
+
+    print("\n" + "=" * 140)
+    print("共同 Checkpoint 对比 (POMDP)")
+    print("=" * 140)
+
+    header = ["Iter"]
+    for algo_key in algo_keys:
+        short = ALGO_SPECS[algo_key]["short"]
+        header.extend([f"{short}-Succ", f"{short}-KRisk", f"{short}-Belief", f"{short}-Step"])
+
+    print(" | ".join(f"{h:>12}" for h in header))
+    print("-" * (15 * len(header)))
+
+    for iter_num in common_iters:
+        row = [f"{iter_num:>12}"]
+        for algo_key in algo_keys:
+            result = results_by_algo[algo_key][iter_num]
+            row.extend([
+                f"{result['success_rate'] * 100:>12.1f}",
+                f"{result['avg_key_attack_risk']:>12.3f}",
+                f"{result['belief_stats']['detection']:>12.3f}",
+                f"{result['avg_steps']:>12.0f}",
+            ])
+        print(" | ".join(row))
+
+
+def _pct_diff(other: float, base: float) -> float:
+    if abs(base) < 1e-8:
+        return 0.0
+    return (other - base) / abs(base) * 100.0
+
+
+def _aggregate_extended(results: Dict[int, Dict[str, Any]]) -> Dict[str, Dict[str, float]]:
+    bucket: Dict[str, Dict[str, List[float]]] = defaultdict(lambda: defaultdict(list))
+    for result in results.values():
+        for ext, ext_stats in result.get("extended_summary", {}).items():
+            ext_key = str(ext)
+            bucket[ext_key]["success_rate"].append(ext_stats.get("success_rate", 0.0))
+            bucket[ext_key]["avg_cost"].append(ext_stats.get("avg_cost", 0.0))
+            bucket[ext_key]["avg_steps"].append(ext_stats.get("avg_steps", 0.0))
+            bucket[ext_key]["total"].append(ext_stats.get("total", 0.0))
+
+    summary: Dict[str, Dict[str, float]] = {}
+    for ext, stats in bucket.items():
+        summary[ext] = {
+            "success_rate": float(np.mean(stats["success_rate"])) if stats["success_rate"] else 0.0,
+            "avg_cost": float(np.mean(stats["avg_cost"])) if stats["avg_cost"] else 0.0,
+            "avg_steps": float(np.mean(stats["avg_steps"])) if stats["avg_steps"] else 0.0,
+            "total": float(np.mean(stats["total"])) if stats["total"] else 0.0,
+        }
+    return summary
+
+
+def print_extended_analysis_pomdp(
+    algo_keys: List[str],
+    results_by_algo: Dict[str, Dict[int, Dict[str, Any]]]
+) -> None:
+    print("\n" + "=" * 120)
+    print("Extended 观察分析 (POMDP)")
+    print("=" * 120)
+
+    aggregated = {algo_key: _aggregate_extended(results) for algo_key, results in results_by_algo.items()}
+    all_extended: Set[str] = set()
+    for summary in aggregated.values():
+        all_extended.update(summary.keys())
+
+    if not all_extended:
+        print("无 extended 统计信息。")
+        return
+
+    header = ["Extended"]
+    for algo_key in algo_keys:
+        short = ALGO_SPECS[algo_key]["short"]
+        header.extend([f"{short}-Succ", f"{short}-Cost", f"{short}-Step", f"{short}-N"])
+
+    print(" | ".join(f"{h:>12}" for h in header))
+    print("-" * (15 * len(header)))
+
+    for ext in sorted(all_extended, key=lambda x: int(x) if str(x).isdigit() else str(x)):
+        row = [f"{ext:>12}"]
+        for algo_key in algo_keys:
+            stats = aggregated[algo_key].get(ext, {})
+            row.extend([
+                f"{stats.get('success_rate', 0.0) * 100:>12.1f}",
+                f"{stats.get('avg_cost', 0.0):>12.3f}",
+                f"{stats.get('avg_steps', 0.0):>12.1f}",
+                f"{stats.get('total', 0.0):>12.1f}",
+            ])
+        print(" | ".join(row))
+
+
+def print_overall_summary_pomdp(
+    algo_keys: List[str],
+    results_by_algo: Dict[str, Dict[int, Dict[str, Any]]]
+) -> None:
+    print("\n" + "=" * 120)
+    print("总体汇总 (POMDP)")
+    print("=" * 120)
+
+    metrics: Dict[str, Dict[str, float]] = {}
+    for algo_key in algo_keys:
+        values = list(results_by_algo[algo_key].values())
+        if not values:
+            continue
+        metrics[algo_key] = {
+            "success_rate": float(np.mean([r["success_rate"] for r in values]) * 100),
+            "avg_risk": float(np.mean([r["avg_detection_risk"] for r in values])),
+            "avg_key_risk": float(np.mean([r["avg_key_attack_risk"] for r in values])),
+            "avg_steps": float(np.mean([r["avg_steps"] for r in values])),
+            "belief_detection": float(np.mean([r["belief_stats"]["detection"] for r in values])),
+            "belief_alignment": float(np.mean([r["belief_alignment_score"] for r in values])),
+        }
+
+    print(f"{'算法':<24} {'成功率(%)':>12} {'总体风险':>12} {'关键风险':>12} {'信念检测':>12} {'对齐得分':>12} {'平均步数':>12}")
+    print("-" * 100)
+    for algo_key in algo_keys:
+        m = metrics[algo_key]
+        print(
+            f"{ALGO_SPECS[algo_key]['display']:<24} "
+            f"{m['success_rate']:>12.1f} {m['avg_risk']:>12.4f} {m['avg_key_risk']:>12.4f} "
+            f"{m['belief_detection']:>12.4f} {m['belief_alignment']:>12.4f} {m['avg_steps']:>12.1f}"
+        )
+
+    if "papd" in metrics:
+        base = metrics["papd"]
+        print("\n以 PAPD 为主体的对比")
+        print("-" * 100)
+        print("主体算法: PAPD (成功率越高越好，风险/步数/信念检测越低越好，对齐得分越高越好)")
+        for algo_key in algo_keys:
+            if algo_key == "papd":
+                continue
+            other = metrics[algo_key]
+            print(
+                f"{ALGO_SPECS[algo_key]['display']}: 相对 PAPD 的差异: "
+                f"成功率 {other['success_rate'] - base['success_rate']:+.1f} 点 "
+                f"({_pct_diff(other['success_rate'], base['success_rate']):+.1f}%), "
+                f"总体风险 {other['avg_risk'] - base['avg_risk']:+.4f} "
+                f"({_pct_diff(other['avg_risk'], base['avg_risk']):+.1f}%), "
+                f"关键风险 {other['avg_key_risk'] - base['avg_key_risk']:+.4f} "
+                f"({_pct_diff(other['avg_key_risk'], base['avg_key_risk']):+.1f}%), "
+                f"信念检测 {other['belief_detection'] - base['belief_detection']:+.4f} "
+                f"({_pct_diff(other['belief_detection'], base['belief_detection']):+.1f}%), "
+                f"对齐得分 {other['belief_alignment'] - base['belief_alignment']:+.4f} "
+                f"({_pct_diff(other['belief_alignment'], base['belief_alignment']):+.1f}%), "
+                f"平均步数 {other['avg_steps'] - base['avg_steps']:+.1f} "
+                f"({_pct_diff(other['avg_steps'], base['avg_steps']):+.1f}%)"
+            )
+
+
+def main() -> None:
+    print("=" * 110)
+    print("统一 POMDP 算法对比评估")
+    print("=" * 110)
+
+    algo_keys = _select_algorithms()
+    algo_data = _collect_algorithm_checkpoints(algo_keys)
+
+    print("\n已选择算法：")
+    for algo_key in algo_keys:
+        spec = algo_data[algo_key]
+        print(f"  - {ALGO_SPECS[algo_key]['display']}: {len(spec['iter_specs'])} 个 checkpoint")
+
+    num_episodes = input("请输入每个 checkpoint 的评估回合数 (默认 40): ").strip()
+    num_episodes = int(num_episodes) if num_episodes.isdigit() else 40
+
+    eval_seed = input("请输入评估随机种子起始值 (默认 90000): ").strip()
+    eval_seed_start = int(eval_seed) if eval_seed.isdigit() else 90000
+
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    print(f"\n[OK] 设备: {device}")
+    print(f"[OK] 每个 checkpoint 评估回合数: {num_episodes}")
+    print(f"[OK] 评估随机种子起始值: {eval_seed_start}")
+
+    print_fairness_summary(algo_keys, algo_data)
+
+    results_by_algo: Dict[str, Dict[int, Dict[str, Any]]] = {}
+    for algo_key in algo_keys:
+        print("\n" + "=" * 110)
+        print(f"开始评估 {ALGO_SPECS[algo_key]['display']} Checkpoints")
+        print("=" * 110)
+        results_by_algo[algo_key] = evaluate_all_checkpoints_pomdp(
+            algo_data[algo_key]["ckpt_dir"],
+            algo_data[algo_key]["iter_specs"],
+            num_episodes,
+            device,
+            eval_seed_start,
+        )
+
+    print_common_iter_table(algo_keys, results_by_algo)
+    print_extended_analysis_pomdp(algo_keys, results_by_algo)
+    print_overall_summary_pomdp(algo_keys, results_by_algo)
+
+    print("\n" + "=" * 110)
+    print("评估完成")
+    print("=" * 110)
+
+
+if __name__ == "__main__":
+    main()

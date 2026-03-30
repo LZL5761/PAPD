@@ -57,10 +57,11 @@ class EnhancedExploit(Exploit):
 class MultiPathNasimEnv(gym.Env):
     """Expose multiple attack styles for selected NASim exploits."""
 
-    def __init__(self, base_env: NASimEnv, enable_multi_path: bool = True):
+    def __init__(self, base_env: NASimEnv, enable_multi_path: bool = True, verbose: bool = True):
         super().__init__()
         self.base_env = base_env
         self.enable_multi_path = enable_multi_path
+        self.verbose = verbose
 
         self.original_actions = self._get_original_actions()
         self.extended_actions = (
@@ -72,12 +73,13 @@ class MultiPathNasimEnv(gym.Env):
         self.observation_space = base_env.observation_space
         self._topology_info = self._extract_topology_info()
 
-        print(
-            "[MultiPath] initialized:"
-            f" original={len(self.original_actions)},"
-            f" extended={len(self.extended_actions)},"
-            f" mapped={len(self.action_mapping)}"
-        )
+        if self.verbose:
+            print(
+                "[MultiPath] initialized:"
+                f" original={len(self.original_actions)},"
+                f" extended={len(self.extended_actions)},"
+                f" mapped={len(self.action_mapping)}"
+            )
 
     def _get_original_actions(self) -> List[Any]:
         actions: List[Any] = []

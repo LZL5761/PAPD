@@ -113,7 +113,50 @@ class PPOLagrangianAgent:
             "v_c": float(v_c.item()),
         }
 
-    def update(self, traj: Dict[str, np.ndarray]) -> Dict[str, float]:
+    def _compute_constraint_signal(
+        self,
+        cost: torch.Tensor,
+        traj: Dict[str, np.ndarray],
+        scene_limits: Dict[int, float] | None,
+    ) -> tuple[torch.Tensor, float, str]:
+        if not scene_limits or "scene_id" not in traj:
+            J_c = cost.mean()
+            return J_c, float(self.cfg.cost_limit), "global_mean"
+
+        scene_ids_np = np.asarray(traj["scene_id"], dtype=np.int64)
+        scene_ids = torch.as_tensor(scene_ids_np, dtype=torch.int64, device=self.device)
+        unique_scene_ids = sorted(int(x) for x in np.unique(scene_ids_np))
+
+        gaps: list[torch.Tensor] = []
+        scene_cost_means: list[torch.Tensor] = []
+        scene_limit_values: list[float] = []
+        for scene_id in unique_scene_ids:
+            if scene_id not in scene_limits:
+                continue
+            mask = scene_ids == scene_id
+            if not torch.any(mask):
+                continue
+            scene_cost = cost[mask].mean()
+            scene_limit = float(scene_limits[scene_id])
+            gaps.append(scene_cost - scene_limit)
+            scene_cost_means.append(scene_cost)
+            scene_limit_values.append(scene_limit)
+
+        if not gaps:
+            J_c = cost.mean()
+            return J_c, float(self.cfg.cost_limit), "global_mean"
+
+        aggregated_gap = torch.stack(gaps).mean()
+        aggregated_limit = float(sum(scene_limit_values) / len(scene_limit_values))
+        aggregated_cost = torch.stack(scene_cost_means).mean()
+        J_c = aggregated_gap + aggregated_limit
+        return J_c, aggregated_limit, "per_scene_aggregate"
+
+    def update(
+        self,
+        traj: Dict[str, np.ndarray],
+        scene_limits: Dict[int, float] | None = None,
+    ) -> Dict[str, float]:
         cfg = self.cfg
 
         obs = torch.as_tensor(traj["obs"], dtype=torch.float32, device=self.device)
@@ -209,9 +252,11 @@ class PPOLagrangianAgent:
         # PPO-Lagrangian: Simple gradient ascent for lambda
         # lambda_new = lambda + lambda_lr * (J_c - cost_limit)
         with torch.no_grad():
-            J_c = cost.mean()
+            J_c, effective_cost_limit, constraint_mode = self._compute_constraint_signal(
+                cost, traj, scene_limits
+            )
             if cfg.use_constraint:
-                g_k = J_c - cfg.cost_limit
+                g_k = J_c - effective_cost_limit
                 # Simple gradient ascent update
                 lambda_new = self.lambda_param + cfg.lambda_lr * g_k
                 self.lambda_param = torch.clamp(lambda_new, min=0.0)
@@ -221,7 +266,8 @@ class PPOLagrangianAgent:
             "J_cost": float(J_c.item()),
             "J_reward": float(ret_r.mean().item()),
             "eta_actor": float(eta),
-            "cost_limit": cfg.cost_limit,
+            "cost_limit": effective_cost_limit,
+            "constraint_mode": constraint_mode,
         }
 
     def set_cost_limit(self, new_limit: float) -> None:

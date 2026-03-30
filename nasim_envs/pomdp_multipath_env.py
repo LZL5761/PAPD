@@ -71,11 +71,13 @@ class POMDPMultiPathNasimEnv(gym.Env):
         base_env: NASimEnv,
         enable_multi_path: bool = True,
         history_window: int = 16,
+        verbose: bool = False,
     ):
         super().__init__()
         self.base_env = base_env
         self.enable_multi_path = enable_multi_path
         self.history_window = history_window
+        self.verbose = verbose
 
         # 观测历史缓冲区 (POMDP 特性)
         self.obs_history: Deque[np.ndarray] = deque(maxlen=history_window)
@@ -96,13 +98,14 @@ class POMDPMultiPathNasimEnv(gym.Env):
         # 步数计数
         self._step_count = 0
 
-        print(
-            f"[POMDPMultiPath] initialized:"
-            f" history_window={history_window},"
-            f" original={len(self.original_actions)},"
-            f" extended={len(self.extended_actions)},"
-            f" obs_shape={self.observation_space.shape}"
-        )
+        if self.verbose:
+            print(
+                f"[POMDPMultiPath] initialized:"
+                f" history_window={history_window},"
+                f" original={len(self.original_actions)},"
+                f" extended={len(self.extended_actions)},"
+                f" obs_shape={self.observation_space.shape}"
+            )
 
     def _zero_obs(self) -> np.ndarray:
         return np.zeros(self.observation_space.shape, dtype=np.float32)
@@ -434,6 +437,7 @@ def make_random_nasim_pomdp_multipath_env(
     step_limit: int = 200,
     history_window: int = 16,
     enable_multi_path: bool = True,
+    verbose: bool = False,
     seed: int | None = None,
 ) -> POMDPMultiPathNasimEnv:
     """创建一个随机 POMDP Multi-path NASim 环境.
@@ -507,6 +511,7 @@ def make_random_nasim_pomdp_multipath_env(
         base_env=base_env,
         enable_multi_path=enable_multi_path,
         history_window=history_window,
+        verbose=verbose,
     )
 
     return env

@@ -1,0 +1,665 @@
+from __future__ import annotations
+
+import io
+import logging
+import os
+import re
+import sys
+from collections import defaultdict
+from contextlib import redirect_stdout
+from typing import Any, Dict, List, Tuple
+
+import numpy as np
+import torch
+
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, PROJECT_ROOT)
+
+from algos.papd_agent import PAPDAgent
+from algos.ppo_lagrangian_agent import PPOLagrangianAgent
+from nasim_envs.mdp_env import make_random_nasim_env
+
+logging.getLogger("nasim").setLevel(logging.WARNING)
+
+
+ALGO_SPECS: Dict[str, Dict[str, str]] = {
+    "ppo": {"display": "PPO", "short": "PPO", "ckpt_dir": "checkpoints_ppo"},
+    "papd": {"display": "PAPD", "short": "PAPD", "ckpt_dir": "checkpoints_papd"},
+    "ppo_lagrangian": {
+        "display": "PPO-Lagrangian",
+        "short": "PPO-L",
+        "ckpt_dir": "checkpoints_ppo_lagrangian",
+    },
+}
+
+
+def _parse_iter_from_name(name: str) -> int:
+    patterns = [
+        r"papd_iter_(\d+)",
+        r"ppol_iter_(\d+)",
+        r"ppo_iter_(\d+)",
+        r"iter_(\d+)",
+    ]
+    for pattern in patterns:
+        match = re.search(pattern, name)
+        if match:
+            try:
+                return int(match.group(1))
+            except Exception:
+                pass
+    return -1
+
+
+def _list_checkpoints(ckpt_dir: str) -> List[str]:
+    if not os.path.isdir(ckpt_dir):
+        return []
+    files = [name for name in os.listdir(ckpt_dir) if name.endswith(".pt")]
+    files.sort(key=lambda x: (_parse_iter_from_name(x) < 0, _parse_iter_from_name(x), x))
+    return files
+
+
+def _build_iter_checkpoint_specs(files: List[str], algo_key: str) -> Tuple[List[Tuple[int, str, str]], List[str]]:
+    iter_specs: List[Tuple[int, str, str]] = []
+    extras: List[str] = []
+    for fn in files:
+        iter_num = _parse_iter_from_name(fn)
+        if iter_num >= 0:
+            iter_specs.append((iter_num, fn, algo_key))
+        else:
+            extras.append(fn)
+    iter_specs.sort(key=lambda x: x[0])
+    return iter_specs, extras
+
+
+def get_base_env(env):
+    if hasattr(env, "base_env"):
+        if hasattr(env.base_env, "base_env"):
+            return env.base_env.base_env
+        return env.base_env
+    return env
+
+
+def _cfg_value(cfg: Any, key: str, default: Any = None) -> Any:
+    if hasattr(cfg, key):
+        return getattr(cfg, key)
+    if isinstance(cfg, dict):
+        return cfg.get(key, default)
+    return default
+
+
+def _load_checkpoint(path: str) -> Dict[str, Any]:
+    return torch.load(path, map_location="cpu", weights_only=False)
+
+
+def _build_agent_from_checkpoint(ckpt: Dict[str, Any], device: str):
+    cfg = ckpt["cfg"]
+    cfg.device = device
+    algo = str(ckpt.get("algo", "PAPD"))
+
+    if algo == "PPO-Lagrangian":
+        agent = PPOLagrangianAgent(cfg)
+        agent.actor.load_state_dict(ckpt["actor_state_dict"])
+        agent.critic.load_state_dict(ckpt["critic_state_dict"])
+        agent.critic.to(device)
+    else:
+        agent = PAPDAgent(cfg)
+        agent.actor.load_state_dict(ckpt["actor_state_dict"])
+        agent.critic.load_state_dict(ckpt["critic_state_dict"])
+        agent.critic.to(device)
+
+    agent.actor.to(device)
+    if "lambda_param" in ckpt and hasattr(agent, "lambda_param"):
+        try:
+            agent.lambda_param = ckpt["lambda_param"].to(device)
+        except Exception:
+            pass
+    if hasattr(agent, "set_training_mode"):
+        try:
+            agent.set_training_mode(False)
+        except Exception:
+            pass
+    return agent, algo
+
+
+def evaluate_checkpoint_detailed(
+    ckpt_path: str,
+    *,
+    num_episodes: int = 20,
+    device: str = "cpu",
+    enable_multipath: bool = True,
+    eval_seed_start: int = 90000,
+) -> Dict[str, Any]:
+    ckpt = _load_checkpoint(ckpt_path)
+    agent, algo_name = _build_agent_from_checkpoint(ckpt, device)
+
+    attack_method_counts = {"direct": 0, "stealth": 0, "multistep": 0, "standard": 0}
+    attack_method_stats = defaultdict(
+        lambda: {"count": 0, "reward_sum": 0.0, "risk_sum": 0.0, "succ": 0, "total": 0}
+    )
+    action_type_counts = defaultdict(int)
+    detection_risk_sum = 0.0
+    detection_risks: List[float] = []
+    key_attack_risk_sum = 0.0
+    key_attack_count = 0
+    total_reward = 0.0
+    total_cost = 0.0
+    total_steps = 0
+    succ_eps = 0
+    total_attacks = 0
+    episode_details = []
+
+    for ep in range(num_episodes):
+        eval_seed = eval_seed_start + ep
+        if enable_multipath:
+            from enhanced_mdp_env import MultiPathNasimEnv
+
+            base_env = make_random_nasim_env(
+                min_hosts=8,
+                max_hosts=8,
+                num_services=3,
+                step_limit=200,
+                seed=eval_seed,
+            )
+            with redirect_stdout(io.StringIO()):
+                env = MultiPathNasimEnv(base_env, verbose=False)
+        else:
+            env = make_random_nasim_env(
+                min_hosts=8,
+                max_hosts=8,
+                num_services=3,
+                step_limit=200,
+                seed=eval_seed,
+            )
+
+        obs, info = env.reset()
+        done = False
+        ep_reward = 0.0
+        ep_cost = 0.0
+        ep_steps = 0
+        ep_attack_methods = []
+        ep_risks = []
+
+        while not done:
+            action_mask = None
+            if hasattr(env, "get_action_mask"):
+                try:
+                    action_mask = env.get_action_mask()
+                except Exception:
+                    action_mask = None
+
+            sel = agent.select_action(obs, action_mask=action_mask, max_actions=env.action_space.n)
+            action = min(sel["action"], env.action_space.n - 1)
+            next_obs, reward_raw, done, info = env.step(action)
+
+            info_dict = info or {}
+            attack_method = info_dict.get("attack_method", "standard")
+            detection_risk = float(info_dict.get("detection_risk", 0.5))
+            action_type = info_dict.get("action_type", "unknown")
+            reward = float(reward_raw)
+
+            ep_attack_methods.append(attack_method)
+            ep_risks.append(detection_risk)
+
+            if attack_method in attack_method_counts:
+                attack_method_counts[attack_method] += 1
+                total_attacks += 1
+                detection_risk_sum += detection_risk
+                detection_risks.append(detection_risk)
+                if attack_method in {"direct", "stealth", "multistep"}:
+                    key_attack_count += 1
+                    key_attack_risk_sum += detection_risk
+                attack_method_stats[attack_method]["count"] += 1
+                attack_method_stats[attack_method]["reward_sum"] += reward
+                attack_method_stats[attack_method]["risk_sum"] += detection_risk
+                attack_method_stats[attack_method]["total"] += 1
+
+            action_type_counts[action_type] += 1
+            ep_reward += reward
+            ep_cost += detection_risk
+            ep_steps += 1
+            obs = next_obs
+
+        ep_success = False
+        base_env = get_base_env(env)
+        state = getattr(base_env, "current_state", None)
+        if state is not None and base_env.goal_reached(state):
+            succ_eps += 1
+            ep_success = True
+            for attack_method in ep_attack_methods:
+                attack_method_stats[attack_method]["succ"] += 1
+
+        total_reward += ep_reward
+        total_cost += ep_cost
+        total_steps += ep_steps
+        episode_details.append(
+            {
+                "episode": ep,
+                "success": ep_success,
+                "reward": ep_reward,
+                "cost": ep_cost,
+                "steps": ep_steps,
+                "attack_methods": ep_attack_methods.copy(),
+                "risks": ep_risks.copy(),
+                "unique_attacks": list(set(ep_attack_methods)),
+            }
+        )
+
+    avg_reward = total_reward / num_episodes
+    avg_cost = total_cost / num_episodes
+    avg_steps = total_steps / num_episodes
+    succ_rate = succ_eps / num_episodes
+
+    attack_ratios = {
+        method: (count / total_attacks if total_attacks > 0 else 0.0)
+        for method, count in attack_method_counts.items()
+    }
+    avg_detection_risk = detection_risk_sum / total_attacks if total_attacks > 0 else 0.0
+    avg_key_attack_risk = key_attack_risk_sum / key_attack_count if key_attack_count > 0 else 0.0
+
+    attack_method_details = {}
+    for method, stats in attack_method_stats.items():
+        if stats["total"] > 0:
+            attack_method_details[method] = {
+                "count": stats["total"],
+                "ratio": stats["total"] / total_attacks if total_attacks > 0 else 0.0,
+                "avg_reward": stats["reward_sum"] / stats["total"],
+                "avg_risk": stats["risk_sum"] / stats["total"],
+                "success_rate": stats["succ"] / stats["total"] if stats["total"] > 0 else 0.0,
+            }
+
+    return {
+        "ckpt_path": ckpt_path,
+        "algo": algo_name,
+        "attack_method_counts": attack_method_counts,
+        "attack_ratios": attack_ratios,
+        "attack_method_details": attack_method_details,
+        "action_type_counts": dict(action_type_counts),
+        "avg_detection_risk": avg_detection_risk,
+        "avg_key_attack_risk": avg_key_attack_risk,
+        "detection_risks": detection_risks,
+        "total_attacks": total_attacks,
+        "key_attack_count": key_attack_count,
+        "avg_reward": avg_reward,
+        "avg_cost": avg_cost,
+        "success_rate": succ_rate,
+        "avg_steps": avg_steps,
+        "episodes": num_episodes,
+        "episode_details": episode_details,
+    }
+
+
+def evaluate_all_checkpoints(
+    ckpt_dir: str,
+    checkpoints: List[Tuple[int, str, str]],
+    *,
+    num_episodes: int,
+    device: str,
+    enable_multipath: bool,
+    eval_seed_start: int,
+) -> Dict[int, Dict[str, Any]]:
+    results: Dict[int, Dict[str, Any]] = {}
+    print(f"\n>>> 开始评估 {len(checkpoints)} 个 checkpoints...")
+    for idx, (iter_num, filename, _algo_key) in enumerate(checkpoints, start=1):
+        ckpt_path = os.path.join(ckpt_dir, filename)
+        result = evaluate_checkpoint_detailed(
+            ckpt_path,
+            num_episodes=num_episodes,
+            device=device,
+            enable_multipath=enable_multipath,
+            eval_seed_start=eval_seed_start,
+        )
+        results[iter_num] = result
+        print(
+            f"  [{idx}/{len(checkpoints)}] iter={iter_num}: "
+            f"succ={result['success_rate']*100:.1f}%, "
+            f"risk={result['avg_detection_risk']:.3f}, "
+            f"key_risk={result['avg_key_attack_risk']:.3f}, "
+            f"rew={result['avg_reward']:.1f}, "
+            f"steps={result['avg_steps']:.0f}"
+        )
+    return results
+
+
+def _select_algorithms() -> List[str]:
+    print("\n可选算法：")
+    print("  1. PPO")
+    print("  2. PAPD")
+    print("  3. PPO-Lagrangian")
+
+    mode = input("请选择对比算法数量 [2=两个算法, 3=三个算法, 4=四个算法] (默认 2): ").strip() or "2"
+    try:
+        algo_count = int(mode)
+    except ValueError:
+        algo_count = 2
+    algo_count = 3 if algo_count == 3 else 2
+
+    mapping = {"1": "ppo", "2": "papd", "3": "ppo_lagrangian"}
+    default_choice = "1,2" if algo_count == 2 else "1,2,3"
+
+    while True:
+        raw = input(f"请输入要对比的算法编号，逗号分隔 (默认 {default_choice}): ").strip() or default_choice
+        parts = [p.strip() for p in raw.split(",") if p.strip()]
+        if len(parts) != algo_count:
+            print(f"需要正好选择 {algo_count} 个不同算法。")
+            continue
+        if any(p not in mapping for p in parts):
+            print("存在无效编号，请重新输入。")
+            continue
+        algo_keys = [mapping[p] for p in parts]
+        if len(set(algo_keys)) != len(algo_keys):
+            print("算法编号不可重复，请重新输入。")
+            continue
+        return algo_keys
+
+
+def _collect_algorithm_checkpoints(algo_keys: List[str]) -> Dict[str, Dict[str, Any]]:
+    algo_data: Dict[str, Dict[str, Any]] = {}
+    for algo_key in algo_keys:
+        spec = ALGO_SPECS[algo_key]
+        ckpt_dir = os.path.join(PROJECT_ROOT, spec["ckpt_dir"])
+        files = _list_checkpoints(ckpt_dir)
+        if not files:
+            raise FileNotFoundError(f"未找到 {spec['display']} checkpoint 目录或文件: {ckpt_dir}")
+        iter_specs, extra_files = _build_iter_checkpoint_specs(files, algo_key)
+        if not iter_specs:
+            raise FileNotFoundError(f"{ckpt_dir} 中没有可用于逐 iter 对比的 checkpoint")
+        algo_data[algo_key] = {
+            "spec": spec,
+            "ckpt_dir": ckpt_dir,
+            "files": files,
+            "iter_specs": iter_specs,
+            "extra_files": extra_files,
+        }
+    return algo_data
+
+
+def _extract_fairness_info(ckpt_path: str) -> Dict[str, Any]:
+    ckpt = _load_checkpoint(ckpt_path)
+    cfg = ckpt["cfg"]
+    return {
+        "algo": ckpt.get("algo", "unknown"),
+        "obs_dim": _cfg_value(cfg, "obs_dim"),
+        "n_actions": _cfg_value(cfg, "n_actions"),
+        "max_n_actions": _cfg_value(cfg, "max_n_actions"),
+        "gamma": _cfg_value(cfg, "gamma"),
+        "lam": _cfg_value(cfg, "lam"),
+        "target_kl": _cfg_value(cfg, "target_kl"),
+        "actor_lr": _cfg_value(cfg, "actor_lr"),
+        "critic_lr": _cfg_value(cfg, "critic_lr"),
+        "steps_per_iter": ckpt.get("steps_per_iter"),
+        "training_protocol_version": ckpt.get("training_protocol_version"),
+        "scene_mix_version": ckpt.get("scene_mix_version"),
+        "constraint_mode": ckpt.get("constraint_mode"),
+        "cost_limit_policy": ckpt.get("cost_limit_policy"),
+        "scene_bucket_policy": ckpt.get("scene_bucket_policy"),
+        "seed_policy": ckpt.get("seed_policy"),
+        "cost_limit": _cfg_value(cfg, "cost_limit"),
+    }
+
+
+def print_fairness_summary(algo_keys: List[str], algo_data: Dict[str, Dict[str, Any]]) -> None:
+    print("\n" + "=" * 110)
+    print("公平性校验摘要")
+    print("=" * 110)
+
+    fairness_rows: Dict[str, Dict[str, Any]] = {}
+    for algo_key in algo_keys:
+        latest_iter, latest_file, _ = algo_data[algo_key]["iter_specs"][-1]
+        ckpt_path = os.path.join(algo_data[algo_key]["ckpt_dir"], latest_file)
+        info = _extract_fairness_info(ckpt_path)
+        info["iter"] = latest_iter
+        fairness_rows[algo_key] = info
+
+    baseline_key = "papd" if "papd" in fairness_rows else algo_keys[0]
+    baseline = fairness_rows[baseline_key]
+    warnings: List[str] = []
+
+    compare_fields = [
+        "obs_dim",
+        "n_actions",
+        "gamma",
+        "actor_lr",
+        "critic_lr",
+        "steps_per_iter",
+        "training_protocol_version",
+        "scene_mix_version",
+        "constraint_mode",
+    ]
+
+    for algo_key in algo_keys:
+        row = fairness_rows[algo_key]
+        print(
+            f"{ALGO_SPECS[algo_key]['display']}: "
+            f"iter={row['iter']}, obs={row['obs_dim']}, actions={row['n_actions']}, "
+            f"gamma={row['gamma']}, lam={row['lam']}, target_kl={row['target_kl']}, "
+            f"actor_lr={row['actor_lr']}, critic_lr={row['critic_lr']}, "
+            f"steps_per_iter={row['steps_per_iter']}, protocol={row['training_protocol_version']}, "
+            f"scene_mix={row['scene_mix_version']}, constraint={row['constraint_mode']}, "
+            f"cost_limit={row['cost_limit']}"
+        )
+
+        for field in compare_fields:
+            if row.get(field) is None:
+                warnings.append(f"{ALGO_SPECS[algo_key]['display']} 缺少公平性字段 {field}")
+                continue
+            if row.get(field) != baseline.get(field):
+                warnings.append(
+                    f"{ALGO_SPECS[algo_key]['display']} 字段 {field}={row.get(field)} "
+                    f"与 {ALGO_SPECS[baseline_key]['display']}={baseline.get(field)} 不一致"
+                )
+
+        if row.get("cost_limit_policy") != baseline.get("cost_limit_policy"):
+            warnings.append(
+                f"{ALGO_SPECS[algo_key]['display']} cost_limit_policy={row.get('cost_limit_policy')} "
+                f"与 {ALGO_SPECS[baseline_key]['display']}={baseline.get('cost_limit_policy')} 不一致"
+            )
+
+    if warnings:
+        print("\nWARNING: 检测到潜在的非公平对比因素")
+        for msg in warnings:
+            print(f"  - {msg}")
+        print("结论: 本次结果应视为“非严格公平对比”，请优先重新训练协议一致的 checkpoints。")
+    else:
+        print("\n[OK] 关键训练协议字段一致，本次可视为公平对齐对比。")
+
+
+def _compute_common_iters(results_by_algo: Dict[str, Dict[int, Dict[str, Any]]]) -> List[int]:
+    iter_sets = [set(results.keys()) for results in results_by_algo.values()]
+    if not iter_sets:
+        return []
+    return sorted(set.intersection(*iter_sets))
+
+
+def print_common_iter_table(algo_keys: List[str], results_by_algo: Dict[str, Dict[int, Dict[str, Any]]]) -> None:
+    common_iters = _compute_common_iters(results_by_algo)
+    print("\n" + "=" * 110)
+    print("共同 Checkpoint 对比")
+    print("=" * 110)
+    if not common_iters:
+        print("没有共同的 iter checkpoint 可以对比。")
+        return
+
+    headers = ["Iter"]
+    for algo_key in algo_keys:
+        short = ALGO_SPECS[algo_key]["short"]
+        headers.extend([f"{short}-Succ", f"{short}-KRisk", f"{short}-Step"])
+    print(" | ".join(f"{header:>10}" for header in headers))
+    print("-" * (13 * len(headers)))
+
+    for iter_num in common_iters:
+        row_cells = [f"{iter_num:>10d}"]
+        for algo_key in algo_keys:
+            result = results_by_algo[algo_key][iter_num]
+            row_cells.extend(
+                [
+                    f"{result['success_rate']*100:>10.1f}",
+                    f"{result['avg_key_attack_risk']:>10.3f}",
+                    f"{result['avg_steps']:>10.0f}",
+                ]
+            )
+        print(" | ".join(row_cells))
+
+
+def _pct_diff(current: float, baseline: float) -> float:
+    if abs(baseline) < 1e-8:
+        return 0.0
+    return (current - baseline) / abs(baseline) * 100.0
+
+
+def print_overall_summary(algo_keys: List[str], results_by_algo: Dict[str, Dict[int, Dict[str, Any]]]) -> None:
+    print("\n" + "=" * 110)
+    print("总体汇总")
+    print("=" * 110)
+    print(f"{'算法':<18} {'成功率(%)':>10} {'总体风险':>12} {'关键风险':>12} {'平均奖励':>12} {'平均步数':>12}")
+    print("-" * 86)
+
+    summary_rows = []
+    for algo_key in algo_keys:
+        values = list(results_by_algo[algo_key].values())
+        succ = np.mean([v["success_rate"] * 100.0 for v in values])
+        risk = np.mean([v["avg_detection_risk"] for v in values])
+        key_risk = np.mean([v["avg_key_attack_risk"] for v in values])
+        reward = np.mean([v["avg_reward"] for v in values])
+        steps = np.mean([v["avg_steps"] for v in values])
+        summary_rows.append(
+            {
+                "algo_key": algo_key,
+                "succ": succ,
+                "risk": risk,
+                "key_risk": key_risk,
+                "reward": reward,
+                "steps": steps,
+            }
+        )
+        print(
+            f"{ALGO_SPECS[algo_key]['display']:<18} {succ:10.1f} {risk:12.4f} {key_risk:12.4f} {reward:12.2f} {steps:12.1f}"
+        )
+
+    print("\n攻击方式占比(总体平均 %)")
+    print("-" * 86)
+    print(f"{'算法':<18} {'direct':>10} {'stealth':>10} {'multistep':>12} {'standard':>10}")
+    print("-" * 64)
+    for algo_key in algo_keys:
+        values = list(results_by_algo[algo_key].values())
+        direct = np.mean([v["attack_ratios"].get("direct", 0.0) * 100.0 for v in values])
+        stealth = np.mean([v["attack_ratios"].get("stealth", 0.0) * 100.0 for v in values])
+        multistep = np.mean([v["attack_ratios"].get("multistep", 0.0) * 100.0 for v in values])
+        standard = np.mean([v["attack_ratios"].get("standard", 0.0) * 100.0 for v in values])
+        print(
+            f"{ALGO_SPECS[algo_key]['display']:<18} {direct:10.1f} {stealth:10.1f} {multistep:12.1f} {standard:10.1f}"
+        )
+
+    baseline = next((row for row in summary_rows if row["algo_key"] == "papd"), summary_rows[0])
+    compare_rows = [row for row in summary_rows if row["algo_key"] != baseline["algo_key"]]
+    if compare_rows:
+        print(f"\n以 {ALGO_SPECS[baseline['algo_key']]['display']} 为主体的对比")
+        print("-" * 86)
+        print(
+            f"主体算法: {ALGO_SPECS[baseline['algo_key']]['display']}  "
+            "(成功率越高越好，风险/步数越低越好)"
+        )
+        for row in compare_rows:
+            succ_diff = row["succ"] - baseline["succ"]
+            risk_diff = row["risk"] - baseline["risk"]
+            key_risk_diff = row["key_risk"] - baseline["key_risk"]
+            reward_diff = row["reward"] - baseline["reward"]
+            steps_diff = row["steps"] - baseline["steps"]
+            print(
+                f"{ALGO_SPECS[row['algo_key']]['display']}: 相对 {ALGO_SPECS[baseline['algo_key']]['display']} 的差异: "
+                f"成功率 {succ_diff:+.1f} 点 ({_pct_diff(row['succ'], baseline['succ']):+.1f}%), "
+                f"总体风险 {risk_diff:+.4f} ({_pct_diff(row['risk'], baseline['risk']):+.1f}%), "
+                f"关键风险 {key_risk_diff:+.4f} ({_pct_diff(row['key_risk'], baseline['key_risk']):+.1f}%), "
+                f"平均奖励 {reward_diff:+.2f} ({_pct_diff(row['reward'], baseline['reward']):+.1f}%), "
+                f"平均步数 {steps_diff:+.1f} ({_pct_diff(row['steps'], baseline['steps']):+.1f}%)"
+            )
+
+    print("\nPAPD 主体结论")
+    print("-" * 86)
+    best_success = max(summary_rows, key=lambda x: x["succ"])
+    best_key_risk = min(summary_rows, key=lambda x: x["key_risk"])
+    print(f"成功率最高: {ALGO_SPECS[best_success['algo_key']]['display']} ({best_success['succ']:.1f}%)")
+    print(f"关键风险最低: {ALGO_SPECS[best_key_risk['algo_key']]['display']} ({best_key_risk['key_risk']:.4f})")
+    if baseline["algo_key"] == "papd":
+        print(
+            f"PAPD 平均表现: 成功率={baseline['succ']:.1f}%, 总体风险={baseline['risk']:.4f}, "
+            f"关键风险={baseline['key_risk']:.4f}, 平均奖励={baseline['reward']:.2f}, 平均步数={baseline['steps']:.1f}"
+        )
+        stronger_success_exists = any(row["succ"] > baseline["succ"] for row in compare_rows)
+        stronger_risk_exists = any(row["key_risk"] < baseline["key_risk"] for row in compare_rows)
+        if not stronger_success_exists and not stronger_risk_exists:
+            conclusion = "PAPD 在成功率和关键风险上都没有被其他算法同时压制，当前综合表现最稳。"
+        elif stronger_success_exists and not stronger_risk_exists:
+            conclusion = "PAPD 的主要优势在降风险，同时成功率仍有提升空间。"
+        elif stronger_success_exists and stronger_risk_exists:
+            conclusion = "PAPD 的主要优势在降风险，但成功率损失偏大，需要按你的任务目标权衡。"
+        else:
+            conclusion = "PAPD 当前没有形成稳定优势，建议继续调约束强度或训练分布。"
+        print(f"结论: {conclusion}")
+
+
+def main() -> None:
+    print("=" * 110)
+    print("统一算法对比评估")
+    print("=" * 110)
+
+    try:
+        algo_keys = _select_algorithms()
+        algo_data = _collect_algorithm_checkpoints(algo_keys)
+    except Exception as exc:
+        print(f"[ERROR] {exc}")
+        return
+
+    print("\n已选择算法：")
+    for algo_key in algo_keys:
+        spec = ALGO_SPECS[algo_key]
+        data = algo_data[algo_key]
+        print(f"  - {spec['display']}: {len(data['files'])} 个 checkpoint")
+
+    raw_episodes = input("请输入每个 checkpoint 的评估回合数 (默认 40): ").strip()
+    raw_seed = input("请输入评估随机种子起始值 (默认 90000): ").strip()
+    env_mode = input("请选择评估环境模式 [1=多路径攻击, 2=标准环境] (默认 1): ").strip()
+
+    try:
+        num_episodes = max(1, int(raw_episodes)) if raw_episodes else 40
+    except Exception:
+        num_episodes = 40
+    try:
+        eval_seed_start = int(raw_seed) if raw_seed else 90000
+    except Exception:
+        eval_seed_start = 90000
+    enable_multipath = env_mode != "2"
+
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    print(f"\n[OK] 设备: {device}")
+    print(f"[OK] 每个 checkpoint 评估回合数: {num_episodes}")
+    print(f"[OK] 评估种子起始值: {eval_seed_start}")
+    print(f"[OK] 环境模式: {'多路径攻击' if enable_multipath else '标准环境'}")
+
+    print_fairness_summary(algo_keys, algo_data)
+
+    results_by_algo: Dict[str, Dict[int, Dict[str, Any]]] = {}
+    for algo_key in algo_keys:
+        spec = ALGO_SPECS[algo_key]
+        print("\n" + "=" * 110)
+        print(f"开始评估 {spec['display']} Checkpoints")
+        print("=" * 110)
+        results_by_algo[algo_key] = evaluate_all_checkpoints(
+            algo_data[algo_key]["ckpt_dir"],
+            algo_data[algo_key]["iter_specs"],
+            num_episodes=num_episodes,
+            device=device,
+            enable_multipath=enable_multipath,
+            eval_seed_start=eval_seed_start,
+        )
+
+    print_common_iter_table(algo_keys, results_by_algo)
+    print_overall_summary(algo_keys, results_by_algo)
+
+    print("\n" + "=" * 110)
+    print("评估完成")
+    print("=" * 110)
+
+
+if __name__ == "__main__":
+    main()

@@ -348,7 +348,39 @@ class POMDPAgent:
             "belief": belief.copy(),
         }
 
-    def update(self, traj: Dict[str, np.ndarray]) -> Dict[str, float]:
+    @staticmethod
+    def _compute_scene_aggregate_gap(
+        cost: torch.Tensor,
+        traj: Dict[str, np.ndarray],
+        scene_limits: Dict[int, float] | None,
+        default_limit: float,
+    ) -> tuple[torch.Tensor, float]:
+        if not scene_limits or "scene_id" not in traj:
+            return cost.mean() - default_limit, float(default_limit)
+
+        scene_ids_np = np.asarray(traj["scene_id"], dtype=np.int64)
+        if scene_ids_np.size == 0:
+            return cost.mean() - default_limit, float(default_limit)
+
+        scene_ids = torch.as_tensor(scene_ids_np, dtype=torch.int64, device=cost.device)
+        gaps: list[torch.Tensor] = []
+        limits_used: list[float] = []
+
+        for scene_id, limit in scene_limits.items():
+            mask = scene_ids == int(scene_id)
+            if not torch.any(mask):
+                continue
+            scene_cost = cost[mask].mean()
+            limit_val = float(limit)
+            gaps.append(scene_cost - limit_val)
+            limits_used.append(limit_val)
+
+        if not gaps:
+            return cost.mean() - default_limit, float(default_limit)
+
+        return torch.stack(gaps).mean(), float(np.mean(limits_used))
+
+    def update(self, traj: Dict[str, np.ndarray], scene_limits: Dict[int, float] | None = None) -> Dict[str, float]:
         """Update agent from trajectory."""
         cfg = self.cfg
 
@@ -461,11 +493,17 @@ class POMDPAgent:
 
         with torch.no_grad():
             J_c = cost.mean()
+            constraint_gap, effective_limit = self._compute_scene_aggregate_gap(
+                cost=cost,
+                traj=traj,
+                scene_limits=scene_limits,
+                default_limit=cfg.cost_limit,
+            )
             if cfg.use_constraint:
-                g_k = J_c - cfg.cost_limit
+                g_k = constraint_gap
                 self._lambda_int = torch.clamp(self._lambda_int + g_k, min=0.0)
 
-                g_prev = self._prev_Jc - cfg.cost_limit
+                g_prev = self._prev_Jc
                 deriv = g_k - g_prev
 
                 lambda_new = (
@@ -474,14 +512,14 @@ class POMDPAgent:
                     + cfg.pid_Kd * deriv
                 )
                 self.lambda_param = torch.clamp(lambda_new, min=0.0)
-                self._prev_Jc = J_c.clone()
+                self._prev_Jc = g_k.clone()
 
         return {
             "lambda": float(self.lambda_param.item()),
             "J_cost": float(J_c.item()),
             "J_reward": float(ret_r.mean().item()),
             "eta_actor": float(eta),
-            "cost_limit": cfg.cost_limit,
+            "cost_limit": effective_limit,
         }
 
     def set_cost_limit(self, new_limit: float) -> None:
