@@ -60,14 +60,18 @@ def _build_shield_metadata(enabled: bool) -> Dict[str, Any]:
         return {
             "shield_enabled": False,
             "shield_mode": "disabled",
+            "shield_stage": "disabled",
+            "shield_modes": "",
             "shield_uses_belief": False,
             "shield_reorder_only": False,
         }
     return {
         "shield_enabled": True,
-        "shield_mode": "soft_dynamic_v1",
+        "shield_mode": "adaptive_soft_v2",
+        "shield_stage": "adaptive_soft_v2",
+        "shield_modes": "relaxed,normal,guarded",
         "shield_uses_belief": True,
-        "shield_reorder_only": True,
+        "shield_reorder_only": False,
     }
 
 
@@ -81,11 +85,18 @@ def _merge_shield_stats(stats_list: List[Dict[str, float]]) -> Dict[str, float]:
         "avg_shield_risk_score",
         "avg_policy_action_risk",
         "avg_executed_action_risk",
+        "shield_mode_relaxed_rate",
+        "shield_mode_normal_rate",
+        "shield_mode_guarded_rate",
+        "shield_replace_rate_guarded_only",
     ]
     merged: Dict[str, float] = {}
     for key in keys:
         values = [float(s.get(key, 0.0)) for s in stats_list if key in s]
         merged[key] = float(np.mean(values)) if values else 0.0
+    merged["shield_mode_switches"] = float(
+        np.mean([float(s.get("shield_mode_switches", 0.0)) for s in stats_list])
+    ) if stats_list else 0.0
     return merged
 
 
@@ -808,6 +819,8 @@ def collect_trajectory(
         "avg_policy_action_risk": float(np.mean(policy_action_risks)) if policy_action_risks else 0.0,
         "avg_executed_action_risk": float(np.mean(executed_action_risks)) if executed_action_risks else 0.0,
     }
+    if shield is not None:
+        shield_stats.update(shield.get_runtime_stats())
 
     return traj, ep_stats, stats, shield_stats
 

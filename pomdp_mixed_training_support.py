@@ -276,6 +276,11 @@ def _append_train_row(csv_path: str, row: Dict[str, Any]) -> None:
         "shield_replace_rate",
         "shield_policy_risk",
         "shield_exec_risk",
+        "shield_mode_relaxed_rate",
+        "shield_mode_normal_rate",
+        "shield_mode_guarded_rate",
+        "shield_mode_switches",
+        "shield_replace_rate_guarded_only",
     ]
     write_header = _should_write_csv_header(csv_path)
     with open(csv_path, "a", encoding="utf-8") as f:
@@ -323,9 +328,11 @@ def run_pomdp_mixed_training(
         "seed_policy": seed_policy,
         "steps_per_iter": int(steps_per_iter),
         "shield_enabled": bool(shield_enabled),
-        "shield_mode": "soft_dynamic_v1" if shield_enabled else "disabled",
+        "shield_mode": "adaptive_soft_v2" if shield_enabled else "disabled",
+        "shield_stage": "adaptive_soft_v2" if shield_enabled else "disabled",
+        "shield_modes": "relaxed,normal,guarded" if shield_enabled else "",
         "shield_uses_belief": bool(shield_enabled),
-        "shield_reorder_only": bool(shield_enabled),
+        "shield_reorder_only": False,
     }
 
     agent: POMDPAgent | POMDPPPOLagrangianAgent | None = None
@@ -502,6 +509,11 @@ def run_pomdp_mixed_training(
             "avg_shield_risk_score": float(np.mean([s.get("avg_shield_risk_score", 0.0) for s in shield_stats_parts])) if shield_stats_parts else 0.0,
             "avg_policy_action_risk": float(np.mean([s.get("avg_policy_action_risk", 0.0) for s in shield_stats_parts])) if shield_stats_parts else 0.0,
             "avg_executed_action_risk": float(np.mean([s.get("avg_executed_action_risk", 0.0) for s in shield_stats_parts])) if shield_stats_parts else 0.0,
+            "shield_mode_relaxed_rate": float(np.mean([s.get("shield_mode_relaxed_rate", 0.0) for s in shield_stats_parts])) if shield_stats_parts else 0.0,
+            "shield_mode_normal_rate": float(np.mean([s.get("shield_mode_normal_rate", 0.0) for s in shield_stats_parts])) if shield_stats_parts else 0.0,
+            "shield_mode_guarded_rate": float(np.mean([s.get("shield_mode_guarded_rate", 0.0) for s in shield_stats_parts])) if shield_stats_parts else 0.0,
+            "shield_mode_switches": float(np.mean([s.get("shield_mode_switches", 0.0) for s in shield_stats_parts])) if shield_stats_parts else 0.0,
+            "shield_replace_rate_guarded_only": float(np.mean([s.get("shield_replace_rate_guarded_only", 0.0) for s in shield_stats_parts])) if shield_stats_parts else 0.0,
         }
 
         lambda_value = float(update_stats.get("lambda", 0.0))
@@ -528,6 +540,13 @@ def run_pomdp_mixed_training(
             f"    [攻击方式] 直接={attack_ratios['direct']*100:.2f}%, 隐蔽={attack_ratios['stealth']*100:.2f}%, "
             f"多步={attack_ratios['multistep']*100:.2f}%, 标准={attack_ratios['standard']*100:.2f}%"
         )
+        if shield_enabled:
+            print(
+                f"    [安全盾模式] relaxed={shield_stats.get('shield_mode_relaxed_rate', 0.0):.2f}, "
+                f"normal={shield_stats.get('shield_mode_normal_rate', 0.0):.2f}, "
+                f"guarded={shield_stats.get('shield_mode_guarded_rate', 0.0):.2f}, "
+                f"switches={shield_stats.get('shield_mode_switches', 0.0):.1f}"
+            )
         example_ep = next((ep for ep in ep_stats if ep.get("strict_success")), None)
         if example_ep is not None:
             path_events = example_ep.get("path_events", [])
@@ -559,6 +578,11 @@ def run_pomdp_mixed_training(
                 "shield_replace_rate": round(shield_stats["replace_rate"], 6),
                 "shield_policy_risk": round(shield_stats["avg_policy_action_risk"], 6),
                 "shield_exec_risk": round(shield_stats["avg_executed_action_risk"], 6),
+                "shield_mode_relaxed_rate": round(shield_stats["shield_mode_relaxed_rate"], 6),
+                "shield_mode_normal_rate": round(shield_stats["shield_mode_normal_rate"], 6),
+                "shield_mode_guarded_rate": round(shield_stats["shield_mode_guarded_rate"], 6),
+                "shield_mode_switches": round(shield_stats["shield_mode_switches"], 6),
+                "shield_replace_rate_guarded_only": round(shield_stats["shield_replace_rate_guarded_only"], 6),
             },
         )
 

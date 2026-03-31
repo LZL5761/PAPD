@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Sequence
+from typing import Any, Dict, List, Mapping, Sequence
 
 import numpy as np
 import torch
@@ -22,19 +22,57 @@ METHOD_DEFAULT_RISK = {
 }
 
 
+@dataclass(frozen=True)
+class ShieldModeProfile:
+    candidate_top_k: int
+    min_probability_ratio: float
+    min_top_probability_ratio: float
+    rerank_threshold: float
+    rerank_margin: float
+    replace_enabled: bool = False
+    replace_threshold: float = 0.95
+    replace_margin: float = 0.24
+
+
 @dataclass
 class SafetyShieldConfig:
     history_window: int = 8
-    candidate_top_k: int = 3
-    min_probability_ratio: float = 0.75
-    min_top_probability_ratio: float = 0.40
-    rerank_threshold: float = 0.82
-    replace_threshold: float = 0.95
-    rerank_margin: float = 0.22
-    replace_margin: float = 0.24
-    strictness_up: float = 0.06
-    strictness_down: float = 0.05
-    max_shield_level: float = 1.0
+    min_mode_dwell_steps: int = 4
+    high_risk_cutoff: float = 0.60
+    relaxed_to_normal_pressure: float = 0.55
+    normal_to_guarded_pressure: float = 0.60
+    normal_to_relaxed_pressure: float = 0.35
+    guarded_to_normal_pressure: float = 0.50
+    mode_profiles: Dict[str, ShieldModeProfile] = field(
+        default_factory=lambda: {
+            "relaxed": ShieldModeProfile(
+                candidate_top_k=2,
+                min_probability_ratio=0.82,
+                min_top_probability_ratio=0.48,
+                rerank_threshold=0.90,
+                rerank_margin=0.28,
+                replace_enabled=False,
+            ),
+            "normal": ShieldModeProfile(
+                candidate_top_k=3,
+                min_probability_ratio=0.75,
+                min_top_probability_ratio=0.40,
+                rerank_threshold=0.82,
+                rerank_margin=0.22,
+                replace_enabled=False,
+            ),
+            "guarded": ShieldModeProfile(
+                candidate_top_k=3,
+                min_probability_ratio=0.68,
+                min_top_probability_ratio=0.32,
+                rerank_threshold=0.72,
+                rerank_margin=0.14,
+                replace_enabled=True,
+                replace_threshold=0.90,
+                replace_margin=0.18,
+            ),
+        }
+    )
 
 
 @dataclass
@@ -52,12 +90,22 @@ class ShieldActionMeta:
 @dataclass
 class SafetyShield:
     cfg: SafetyShieldConfig = field(default_factory=SafetyShieldConfig)
-    shield_level: float = 0.0
     recent_history: List[Dict[str, Any]] = field(default_factory=list)
+    mode: str = "normal"
+    steps_since_switch: int = 0
+    mode_step_counts: Dict[str, int] = field(
+        default_factory=lambda: {"relaxed": 0, "normal": 0, "guarded": 0}
+    )
+    mode_switches: int = 0
+    guarded_replace_count: int = 0
 
     def reset_episode(self) -> None:
         self.recent_history.clear()
-        self.shield_level = 0.0
+        self.mode = "normal"
+        self.steps_since_switch = 0
+        self.mode_step_counts = {"relaxed": 0, "normal": 0, "guarded": 0}
+        self.mode_switches = 0
+        self.guarded_replace_count = 0
 
     def review(
         self,
@@ -71,6 +119,7 @@ class SafetyShield:
         env: Any,
         last_info: Dict[str, Any] | None = None,
     ) -> Dict[str, Any]:
+        profile = self._current_profile()
         candidates = self._build_candidates(
             agent=agent,
             obs=obs,
@@ -79,6 +128,7 @@ class SafetyShield:
             max_actions=max_actions,
             env=env,
             original_action=int(original_action),
+            candidate_top_k=profile.candidate_top_k,
         )
         if not candidates:
             return {
@@ -88,6 +138,7 @@ class SafetyShield:
                 "reason": "no_candidates",
                 "shield_risk_score": 0.0,
                 "candidate_summary": [],
+                "mode": self.mode,
             }
 
         original_meta = next((c for c in candidates if c.action == int(original_action)), None)
@@ -99,6 +150,8 @@ class SafetyShield:
         best_alt = self._find_best_alternative(
             candidates=candidates,
             original_meta=original_meta,
+            min_probability_ratio=profile.min_probability_ratio,
+            min_top_probability_ratio=profile.min_top_probability_ratio,
         )
 
         if best_alt is None:
@@ -109,32 +162,32 @@ class SafetyShield:
                 "reason": original_reason,
                 "shield_risk_score": float(original_score),
                 "candidate_summary": self._candidate_summary(candidates),
+                "original_action": int(original_meta.action),
+                "original_risk": float(original_meta.detection_risk),
+                "executed_risk": float(original_meta.detection_risk),
+                "mode": self.mode,
             }
 
         best_score = self._score_candidate(best_alt)
         improvement = original_score - best_score
-        dynamic_rerank_threshold = self.cfg.rerank_threshold - 0.03 * self.shield_level
-        dynamic_replace_threshold = self.cfg.replace_threshold - 0.08 * self.shield_level
-        dynamic_rerank_margin = max(0.10, self.cfg.rerank_margin - 0.02 * self.shield_level)
-        dynamic_replace_margin = max(0.12, self.cfg.replace_margin - 0.05 * self.shield_level)
 
         decision_type = "allow"
         final_action = int(original_meta.action)
         reason = original_reason
 
         if (
-            self.shield_level >= 0.50
-            and
-            original_meta.detection_risk >= 0.60
-            and
-            original_score >= dynamic_replace_threshold
-            and improvement >= dynamic_replace_margin
+            profile.replace_enabled
+            and original_meta.detection_risk >= self.cfg.high_risk_cutoff
+            and original_score >= profile.replace_threshold
+            and improvement >= profile.replace_margin
             and best_alt.detection_risk + 1e-6 < original_meta.detection_risk
         ):
             decision_type = "replace"
             final_action = int(best_alt.action)
-            reason = "clear_low_risk_alternative"
-        elif original_score >= dynamic_rerank_threshold and improvement >= dynamic_rerank_margin:
+            reason = "guarded_clear_low_risk_alternative"
+            if self.mode == "guarded":
+                self.guarded_replace_count += 1
+        elif original_score >= profile.rerank_threshold and improvement >= profile.rerank_margin:
             decision_type = "rerank"
             final_action = int(best_alt.action)
             reason = "better_ranked_low_risk_alternative"
@@ -149,6 +202,7 @@ class SafetyShield:
             "original_action": int(original_meta.action),
             "original_risk": float(original_meta.detection_risk),
             "executed_risk": float(best_alt.detection_risk if decision_type != "allow" else original_meta.detection_risk),
+            "mode": self.mode,
         }
 
     def record_step(
@@ -179,7 +233,9 @@ class SafetyShield:
         if len(self.recent_history) > self.cfg.history_window:
             self.recent_history = self.recent_history[-self.cfg.history_window :]
 
-        self._update_shield_level()
+        self.mode_step_counts[self.mode] = self.mode_step_counts.get(self.mode, 0) + 1
+        self.steps_since_switch += 1
+        self._update_mode()
 
     def compute_action_logp(
         self,
@@ -208,6 +264,20 @@ class SafetyShield:
             logp = dist.log_prob(act_t)
         return float(logp.item())
 
+    def get_runtime_stats(self) -> Dict[str, float]:
+        total_steps = max(1, sum(self.mode_step_counts.values()))
+        guarded_steps = max(1, self.mode_step_counts.get("guarded", 0))
+        return {
+            "shield_mode_relaxed_rate": float(self.mode_step_counts.get("relaxed", 0) / total_steps),
+            "shield_mode_normal_rate": float(self.mode_step_counts.get("normal", 0) / total_steps),
+            "shield_mode_guarded_rate": float(self.mode_step_counts.get("guarded", 0) / total_steps),
+            "shield_mode_switches": float(self.mode_switches),
+            "shield_replace_rate_guarded_only": float(self.guarded_replace_count / guarded_steps),
+        }
+
+    def _current_profile(self) -> ShieldModeProfile:
+        return self.cfg.mode_profiles[self.mode]
+
     def _build_candidates(
         self,
         *,
@@ -218,6 +288,7 @@ class SafetyShield:
         max_actions: int,
         env: Any,
         original_action: int,
+        candidate_top_k: int,
     ) -> List[ShieldActionMeta]:
         obs_t = torch.as_tensor(obs, dtype=torch.float32, device=agent.device).unsqueeze(0)
         belief_t = None
@@ -244,13 +315,13 @@ class SafetyShield:
             return []
 
         ranked = sorted(valid_idxs.tolist(), key=lambda idx: float(probs_np[idx]), reverse=True)
-        selected = ranked[: self.cfg.candidate_top_k]
+        selected = ranked[:candidate_top_k]
         if int(original_action) not in selected and int(original_action) < len(probs_np):
             selected.append(int(original_action))
+
         candidates: List[ShieldActionMeta] = []
         for idx in selected:
-            meta = self._action_meta_from_env(env=env, action=int(idx), probability=float(probs_np[idx]))
-            candidates.append(meta)
+            candidates.append(self._action_meta_from_env(env=env, action=int(idx), probability=float(probs_np[idx])))
         return candidates
 
     def _actor_logits(
@@ -278,11 +349,7 @@ class SafetyShield:
         if max_actions < logits.shape[1]:
             logits = logits[:, :max_actions]
         elif max_actions > logits.shape[1]:
-            padding = torch.full(
-                (logits.shape[0], max_actions - logits.shape[1]),
-                -1e9,
-                device=device,
-            )
+            padding = torch.full((logits.shape[0], max_actions - logits.shape[1]), -1e9, device=device)
             logits = torch.cat([logits, padding], dim=1)
 
         if action_mask is not None:
@@ -290,8 +357,7 @@ class SafetyShield:
             if len(mask_arr) > max_actions:
                 mask_arr = mask_arr[:max_actions]
             elif len(mask_arr) < max_actions:
-                pad = np.zeros(max_actions - len(mask_arr), dtype=bool)
-                mask_arr = np.concatenate([mask_arr, pad])
+                mask_arr = np.concatenate([mask_arr, np.zeros(max_actions - len(mask_arr), dtype=bool)])
             mask_t = torch.as_tensor(mask_arr, dtype=torch.bool, device=device).view(1, -1)
             if mask_t.shape[1] == logits.shape[1]:
                 logits = logits.clone()
@@ -359,7 +425,7 @@ class SafetyShield:
 
         score += 0.05 * repeat_count
         score += 0.08 * failed_count
-        score += 0.01 * same_method_count * self.shield_level
+        score += 0.01 * same_method_count
         score -= 0.06 * min(meta.probability / 0.35, 1.0)
         return float(max(score, 0.0))
 
@@ -368,13 +434,15 @@ class SafetyShield:
         *,
         candidates: Sequence[ShieldActionMeta],
         original_meta: ShieldActionMeta,
+        min_probability_ratio: float,
+        min_top_probability_ratio: float,
     ) -> ShieldActionMeta | None:
         if not candidates:
             return None
         top_prob = max(c.probability for c in candidates)
         min_candidate_prob = max(
-            original_meta.probability * self.cfg.min_probability_ratio,
-            top_prob * self.cfg.min_top_probability_ratio,
+            original_meta.probability * min_probability_ratio,
+            top_prob * min_top_probability_ratio,
         )
         eligible = [
             c
@@ -401,22 +469,37 @@ class SafetyShield:
             )
         return summary
 
-    def _update_shield_level(self) -> None:
-        if not self.recent_history:
-            self.shield_level = max(0.0, self.shield_level - self.cfg.strictness_down)
+    def _update_mode(self) -> None:
+        if not self.recent_history or self.steps_since_switch < self.cfg.min_mode_dwell_steps:
             return
 
         recent = self.recent_history[-self.cfg.history_window :]
-        high_risk_ratio = sum(1 for rec in recent if float(rec.get("detection_risk", 0.0)) >= 0.6) / len(recent)
+        high_risk_ratio = sum(
+            1 for rec in recent if float(rec.get("detection_risk", 0.0)) >= self.cfg.high_risk_cutoff
+        ) / len(recent)
         fail_ratio = sum(1 for rec in recent if rec.get("failed", False)) / len(recent)
-        repeated_ratio = 0.0
+
+        repeat_ratio = 0.0
         targets = [rec.get("target") for rec in recent if rec.get("target") is not None]
         if targets:
-            unique_targets = len(set(targets))
-            repeated_ratio = max(0.0, 1.0 - unique_targets / max(len(targets), 1))
+            repeat_ratio = max(0.0, 1.0 - len(set(targets)) / max(len(targets), 1))
 
-        pressure = 0.45 * high_risk_ratio + 0.35 * fail_ratio + 0.20 * repeated_ratio
-        if pressure > 0.55:
-            self.shield_level = min(self.cfg.max_shield_level, self.shield_level + self.cfg.strictness_up)
-        else:
-            self.shield_level = max(0.0, self.shield_level - self.cfg.strictness_down)
+        pressure = 0.45 * high_risk_ratio + 0.35 * fail_ratio + 0.20 * repeat_ratio
+
+        next_mode = self.mode
+        if self.mode == "relaxed":
+            if pressure >= self.cfg.relaxed_to_normal_pressure:
+                next_mode = "normal"
+        elif self.mode == "normal":
+            if pressure >= self.cfg.normal_to_guarded_pressure:
+                next_mode = "guarded"
+            elif pressure <= self.cfg.normal_to_relaxed_pressure:
+                next_mode = "relaxed"
+        elif self.mode == "guarded":
+            if pressure <= self.cfg.guarded_to_normal_pressure:
+                next_mode = "normal"
+
+        if next_mode != self.mode:
+            self.mode = next_mode
+            self.mode_switches += 1
+            self.steps_since_switch = 0

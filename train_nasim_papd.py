@@ -601,6 +601,8 @@ def collect_trajectory(
             "avg_policy_action_risk": float(shield_policy_risk_sum / shield_steps),
             "avg_executed_action_risk": float(shield_executed_risk_sum / shield_steps),
         }
+        if shield is not None:
+            shield_stats.update(shield.get_runtime_stats())
 
     return traj, ep_stats, mask_stats, shield_stats
 
@@ -854,14 +856,18 @@ def _build_shield_metadata(enabled: bool) -> Dict[str, Any]:
         return {
             "shield_enabled": False,
             "shield_mode": "disabled",
+            "shield_stage": "disabled",
+            "shield_modes": "",
             "shield_uses_belief": False,
             "shield_reorder_only": False,
         }
     return {
         "shield_enabled": True,
-        "shield_mode": "soft_dynamic_v1",
+        "shield_mode": "adaptive_soft_v2",
+        "shield_stage": "adaptive_soft_v2",
+        "shield_modes": "relaxed,normal,guarded",
         "shield_uses_belief": False,
-        "shield_reorder_only": True,
+        "shield_reorder_only": False,
     }
 
 
@@ -885,6 +891,11 @@ def _merge_shield_stats(shield_stats_list: List[Dict[str, float]]) -> Dict[str, 
         "avg_shield_risk_score": _weighted_mean("avg_shield_risk_score"),
         "avg_policy_action_risk": _weighted_mean("avg_policy_action_risk"),
         "avg_executed_action_risk": _weighted_mean("avg_executed_action_risk"),
+        "shield_mode_relaxed_rate": _weighted_mean("shield_mode_relaxed_rate"),
+        "shield_mode_normal_rate": _weighted_mean("shield_mode_normal_rate"),
+        "shield_mode_guarded_rate": _weighted_mean("shield_mode_guarded_rate"),
+        "shield_replace_rate_guarded_only": _weighted_mean("shield_replace_rate_guarded_only"),
+        "shield_mode_switches": sum(float(ms.get("shield_mode_switches", 0.0)) for ms in shield_stats_list if ms),
     }
 
 
@@ -1088,6 +1099,14 @@ def _run_mixed_scene_training(
                 f"执行风险={shield_stats['avg_executed_action_risk']:.3f}"
             )
 
+        if shield_enabled and shield_stats:
+            print(
+                f"    [安全盾模式] relaxed={shield_stats.get('shield_mode_relaxed_rate', 0.0):.2f}, "
+                f"normal={shield_stats.get('shield_mode_normal_rate', 0.0):.2f}, "
+                f"guarded={shield_stats.get('shield_mode_guarded_rate', 0.0):.2f}, "
+                f"switches={shield_stats.get('shield_mode_switches', 0.0):.1f}"
+            )
+
         avg_steps = 0.0
         strict_succ_ratio = 0.0
         avg_first_step = 0.0
@@ -1160,7 +1179,12 @@ def _run_mixed_scene_training(
                     f"{shield_stats.get('replace_rate', 0.0):.6f},"
                     f"{shield_stats.get('avg_shield_risk_score', 0.0):.6f},"
                     f"{shield_stats.get('avg_policy_action_risk', 0.0):.6f},"
-                    f"{shield_stats.get('avg_executed_action_risk', 0.0):.6f}\n"
+                    f"{shield_stats.get('avg_executed_action_risk', 0.0):.6f},"
+                    f"{shield_stats.get('shield_mode_relaxed_rate', 0.0):.6f},"
+                    f"{shield_stats.get('shield_mode_normal_rate', 0.0):.6f},"
+                    f"{shield_stats.get('shield_mode_guarded_rate', 0.0):.6f},"
+                    f"{shield_stats.get('shield_mode_switches', 0.0):.6f},"
+                    f"{shield_stats.get('shield_replace_rate_guarded_only', 0.0):.6f}\n"
                 )
         except Exception:
             pass
@@ -1299,7 +1323,9 @@ def train_nasim_papd() -> None:
                 f.write(
                     "iter,run_idx,iter_tag,mean_rew,mean_cost,J_cost,J_reward,lambda,avg_steps,success_ratio,avg_first_step,"
                     "direct_ratio,stealth_ratio,multistep_ratio,shield_intervention_rate,shield_rerank_rate,"
-                    "shield_replace_rate,avg_shield_risk_score,avg_policy_action_risk,avg_executed_action_risk\n"
+                    "shield_replace_rate,avg_shield_risk_score,avg_policy_action_risk,avg_executed_action_risk,"
+                    "shield_mode_relaxed_rate,shield_mode_normal_rate,shield_mode_guarded_rate,shield_mode_switches,"
+                    "shield_replace_rate_guarded_only\n"
                 )
         except Exception:
             pass

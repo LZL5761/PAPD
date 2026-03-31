@@ -325,7 +325,7 @@ def evaluate_checkpoint_detailed(
                 "success_rate": stats["succ"] / stats["total"] if stats["total"] > 0 else 0.0,
             }
 
-    return {
+    result = {
         "ckpt_path": ckpt_path,
         "algo": algo_name,
         "attack_method_counts": attack_method_counts,
@@ -347,6 +347,9 @@ def evaluate_checkpoint_detailed(
         "shield_rerank_rate": (shield_reranks / shield_steps) if shield_steps > 0 else 0.0,
         "shield_replace_rate": (shield_replaces / shield_steps) if shield_steps > 0 else 0.0,
     }
+    if shield is not None:
+        result.update(shield.get_runtime_stats())
+    return result
 
 
 def evaluate_all_checkpoints(
@@ -475,6 +478,8 @@ def _extract_fairness_info(ckpt_path: str) -> Dict[str, Any]:
         "cost_limit": _cfg_value(cfg, "cost_limit"),
         "shield_enabled": ckpt.get("shield_enabled", False),
         "shield_mode": ckpt.get("shield_mode", "disabled"),
+        "shield_stage": ckpt.get("shield_stage", "unknown"),
+        "shield_modes": ckpt.get("shield_modes", ""),
     }
 
 
@@ -516,7 +521,8 @@ def print_fairness_summary(algo_keys: List[str], algo_data: Dict[str, Dict[str, 
             f"actor_lr={row['actor_lr']}, critic_lr={row['critic_lr']}, "
             f"steps_per_iter={row['steps_per_iter']}, protocol={row['training_protocol_version']}, "
             f"scene_mix={row['scene_mix_version']}, constraint={row['constraint_mode']}, "
-            f"shield={row['shield_mode']}, cost_limit={row['cost_limit']}"
+            f"shield={row['shield_mode']}, shield_stage={row['shield_stage']}, "
+            f"mode_set={row['shield_modes']}, cost_limit={row['cost_limit']}"
         )
 
         for field in compare_fields:
@@ -613,6 +619,11 @@ def print_overall_summary(algo_keys: List[str], results_by_algo: Dict[str, Dict[
                 "shield_intervention_rate": np.mean([v.get("shield_intervention_rate", 0.0) for v in values]),
                 "shield_rerank_rate": np.mean([v.get("shield_rerank_rate", 0.0) for v in values]),
                 "shield_replace_rate": np.mean([v.get("shield_replace_rate", 0.0) for v in values]),
+                "shield_mode_relaxed_rate": np.mean([v.get("shield_mode_relaxed_rate", 0.0) for v in values]),
+                "shield_mode_normal_rate": np.mean([v.get("shield_mode_normal_rate", 0.0) for v in values]),
+                "shield_mode_guarded_rate": np.mean([v.get("shield_mode_guarded_rate", 0.0) for v in values]),
+                "shield_mode_switches": np.mean([v.get("shield_mode_switches", 0.0) for v in values]),
+                "shield_replace_rate_guarded_only": np.mean([v.get("shield_replace_rate_guarded_only", 0.0) for v in values]),
             }
         )
         print(
@@ -643,6 +654,14 @@ def print_overall_summary(algo_keys: List[str], results_by_algo: Dict[str, Dict[
             f"intervention={row['shield_intervention_rate']:.3f}, "
             f"rerank={row['shield_rerank_rate']:.3f}, "
             f"replace={row['shield_replace_rate']:.3f}"
+        )
+        print(
+            f"{ALGO_SPECS[row['algo_key']]['display']}: "
+            f"relaxed={row['shield_mode_relaxed_rate']:.3f}, "
+            f"normal={row['shield_mode_normal_rate']:.3f}, "
+            f"guarded={row['shield_mode_guarded_rate']:.3f}, "
+            f"switches={row['shield_mode_switches']:.3f}, "
+            f"guarded_replace={row['shield_replace_rate_guarded_only']:.3f}"
         )
 
     baseline = next((row for row in summary_rows if row["algo_key"] == "papd"), summary_rows[0])
