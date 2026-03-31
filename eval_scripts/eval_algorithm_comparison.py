@@ -18,6 +18,7 @@ if PROJECT_ROOT not in sys.path:
 
 from algos.papd_agent import PAPDAgent
 from algos.ppo_lagrangian_agent import PPOLagrangianAgent
+from algos.safety_shield import SafetyShield, SafetyShieldConfig
 from nasim_envs.mdp_env import make_random_nasim_env
 
 logging.getLogger("nasim").setLevel(logging.WARNING)
@@ -26,6 +27,11 @@ logging.getLogger("nasim").setLevel(logging.WARNING)
 ALGO_SPECS: Dict[str, Dict[str, str]] = {
     "ppo": {"display": "PPO", "short": "PPO", "ckpt_dir": "checkpoints_ppo"},
     "papd": {"display": "PAPD", "short": "PAPD", "ckpt_dir": "checkpoints_papd"},
+    "papd_shield": {
+        "display": "PAPD+Shield",
+        "short": "PAPD+Shield",
+        "ckpt_dir": "checkpoints_papd_shield",
+    },
     "ppo_lagrangian": {
         "display": "PPO-Lagrangian",
         "short": "PPO-L",
@@ -80,6 +86,21 @@ def get_base_env(env):
     return env
 
 
+def _extract_action_target(env: Any, action: int) -> tuple[int, int] | None:
+    try:
+        action_obj = None
+        if hasattr(env, "extended_actions"):
+            action_obj = env.extended_actions[action]
+        elif hasattr(env, "action_space") and hasattr(env.action_space, "get_action"):
+            action_obj = env.action_space.get_action(action)
+        target = getattr(action_obj, "target", None)
+        if isinstance(target, (tuple, list)) and len(target) >= 2:
+            return (int(target[0]), int(target[1]))
+    except Exception:
+        return None
+    return None
+
+
 def _cfg_value(cfg: Any, key: str, default: Any = None) -> Any:
     if hasattr(cfg, key):
         return getattr(cfg, key)
@@ -96,6 +117,7 @@ def _build_agent_from_checkpoint(ckpt: Dict[str, Any], device: str):
     cfg = ckpt["cfg"]
     cfg.device = device
     algo = str(ckpt.get("algo", "PAPD"))
+    shield_enabled = bool(ckpt.get("shield_enabled", False)) or algo == "PAPD+Shield"
 
     if algo == "PPO-Lagrangian":
         agent = PPOLagrangianAgent(cfg)
@@ -119,7 +141,8 @@ def _build_agent_from_checkpoint(ckpt: Dict[str, Any], device: str):
             agent.set_training_mode(False)
         except Exception:
             pass
-    return agent, algo
+    shield = SafetyShield(SafetyShieldConfig()) if shield_enabled else None
+    return agent, algo, shield
 
 
 def evaluate_checkpoint_detailed(
@@ -131,7 +154,7 @@ def evaluate_checkpoint_detailed(
     eval_seed_start: int = 90000,
 ) -> Dict[str, Any]:
     ckpt = _load_checkpoint(ckpt_path)
-    agent, algo_name = _build_agent_from_checkpoint(ckpt, device)
+    agent, algo_name, shield = _build_agent_from_checkpoint(ckpt, device)
 
     attack_method_counts = {"direct": 0, "stealth": 0, "multistep": 0, "standard": 0}
     attack_method_stats = defaultdict(
@@ -148,6 +171,10 @@ def evaluate_checkpoint_detailed(
     succ_eps = 0
     total_attacks = 0
     episode_details = []
+    shield_interventions = 0
+    shield_reranks = 0
+    shield_replaces = 0
+    shield_steps = 0
 
     for ep in range(num_episodes):
         eval_seed = eval_seed_start + ep
@@ -179,6 +206,8 @@ def evaluate_checkpoint_detailed(
         ep_steps = 0
         ep_attack_methods = []
         ep_risks = []
+        if shield is not None:
+            shield.reset_episode()
 
         while not done:
             action_mask = None
@@ -190,9 +219,30 @@ def evaluate_checkpoint_detailed(
 
             sel = agent.select_action(obs, action_mask=action_mask, max_actions=env.action_space.n)
             action = min(sel["action"], env.action_space.n - 1)
+            if shield is not None:
+                shield_info = shield.review(
+                    agent=agent,
+                    obs=obs,
+                    original_action=action,
+                    action_mask=action_mask,
+                    max_actions=env.action_space.n,
+                    env=env,
+                    last_info=info or {},
+                )
+                action = min(int(shield_info["final_action"]), env.action_space.n - 1)
+                shield_steps += 1
+                if shield_info.get("intervened", False):
+                    shield_interventions += 1
+                if shield_info.get("decision_type") == "rerank":
+                    shield_reranks += 1
+                elif shield_info.get("decision_type") == "replace":
+                    shield_replaces += 1
+            action_target = _extract_action_target(env, int(action))
             next_obs, reward_raw, done, info = env.step(action)
 
             info_dict = info or {}
+            if action_target is not None:
+                info_dict["action_target"] = action_target
             attack_method = info_dict.get("attack_method", "standard")
             detection_risk = float(info_dict.get("detection_risk", 0.5))
             action_type = info_dict.get("action_type", "unknown")
@@ -218,6 +268,13 @@ def evaluate_checkpoint_detailed(
             ep_reward += reward
             ep_cost += detection_risk
             ep_steps += 1
+            if shield is not None:
+                shield.record_step(
+                    action=int(action),
+                    info=info_dict,
+                    reward=reward,
+                    done=bool(done),
+                )
             obs = next_obs
 
         ep_success = False
@@ -286,6 +343,9 @@ def evaluate_checkpoint_detailed(
         "avg_steps": avg_steps,
         "episodes": num_episodes,
         "episode_details": episode_details,
+        "shield_intervention_rate": (shield_interventions / shield_steps) if shield_steps > 0 else 0.0,
+        "shield_rerank_rate": (shield_reranks / shield_steps) if shield_steps > 0 else 0.0,
+        "shield_replace_rate": (shield_replaces / shield_steps) if shield_steps > 0 else 0.0,
     }
 
 
@@ -317,6 +377,13 @@ def evaluate_all_checkpoints(
             f"key_risk={result['avg_key_attack_risk']:.3f}, "
             f"rew={result['avg_reward']:.1f}, "
             f"steps={result['avg_steps']:.0f}"
+            + (
+                f", shield={result['shield_intervention_rate']:.2f}/"
+                f"{result['shield_rerank_rate']:.2f}/"
+                f"{result['shield_replace_rate']:.2f}"
+                if _algo_key == "papd_shield"
+                else ""
+            )
         )
     return results
 
@@ -325,17 +392,28 @@ def _select_algorithms() -> List[str]:
     print("\n可选算法：")
     print("  1. PPO")
     print("  2. PAPD")
-    print("  3. PPO-Lagrangian")
+    print("  3. PAPD+Shield")
+    print("  4. PPO-Lagrangian")
 
     mode = input("请选择对比算法数量 [2=两个算法, 3=三个算法, 4=四个算法] (默认 2): ").strip() or "2"
     try:
         algo_count = int(mode)
     except ValueError:
         algo_count = 2
-    algo_count = 3 if algo_count == 3 else 2
+    if algo_count >= 4:
+        algo_count = 4
+    elif algo_count == 3:
+        algo_count = 3
+    else:
+        algo_count = 2
 
-    mapping = {"1": "ppo", "2": "papd", "3": "ppo_lagrangian"}
-    default_choice = "1,2" if algo_count == 2 else "1,2,3"
+    mapping = {"1": "ppo", "2": "papd", "3": "papd_shield", "4": "ppo_lagrangian"}
+    if algo_count == 2:
+        default_choice = "1,2"
+    elif algo_count == 3:
+        default_choice = "1,2,3"
+    else:
+        default_choice = "1,2,3,4"
 
     while True:
         raw = input(f"请输入要对比的算法编号，逗号分隔 (默认 {default_choice}): ").strip() or default_choice
@@ -395,6 +473,8 @@ def _extract_fairness_info(ckpt_path: str) -> Dict[str, Any]:
         "scene_bucket_policy": ckpt.get("scene_bucket_policy"),
         "seed_policy": ckpt.get("seed_policy"),
         "cost_limit": _cfg_value(cfg, "cost_limit"),
+        "shield_enabled": ckpt.get("shield_enabled", False),
+        "shield_mode": ckpt.get("shield_mode", "disabled"),
     }
 
 
@@ -436,7 +516,7 @@ def print_fairness_summary(algo_keys: List[str], algo_data: Dict[str, Dict[str, 
             f"actor_lr={row['actor_lr']}, critic_lr={row['critic_lr']}, "
             f"steps_per_iter={row['steps_per_iter']}, protocol={row['training_protocol_version']}, "
             f"scene_mix={row['scene_mix_version']}, constraint={row['constraint_mode']}, "
-            f"cost_limit={row['cost_limit']}"
+            f"shield={row['shield_mode']}, cost_limit={row['cost_limit']}"
         )
 
         for field in compare_fields:
@@ -530,6 +610,9 @@ def print_overall_summary(algo_keys: List[str], results_by_algo: Dict[str, Dict[
                 "key_risk": key_risk,
                 "reward": reward,
                 "steps": steps,
+                "shield_intervention_rate": np.mean([v.get("shield_intervention_rate", 0.0) for v in values]),
+                "shield_rerank_rate": np.mean([v.get("shield_rerank_rate", 0.0) for v in values]),
+                "shield_replace_rate": np.mean([v.get("shield_replace_rate", 0.0) for v in values]),
             }
         )
         print(
@@ -548,6 +631,18 @@ def print_overall_summary(algo_keys: List[str], results_by_algo: Dict[str, Dict[
         standard = np.mean([v["attack_ratios"].get("standard", 0.0) * 100.0 for v in values])
         print(
             f"{ALGO_SPECS[algo_key]['display']:<18} {direct:10.1f} {stealth:10.1f} {multistep:12.1f} {standard:10.1f}"
+        )
+
+    shield_rows = [row for row in summary_rows if row["algo_key"] == "papd_shield"]
+    if shield_rows:
+        row = shield_rows[0]
+        print("\n安全盾统计(总体平均)")
+        print("-" * 86)
+        print(
+            f"{ALGO_SPECS[row['algo_key']]['display']}: "
+            f"intervention={row['shield_intervention_rate']:.3f}, "
+            f"rerank={row['shield_rerank_rate']:.3f}, "
+            f"replace={row['shield_replace_rate']:.3f}"
         )
 
     baseline = next((row for row in summary_rows if row["algo_key"] == "papd"), summary_rows[0])

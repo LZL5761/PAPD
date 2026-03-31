@@ -29,6 +29,7 @@ if PROJECT_ROOT not in sys.path:
 
 from nasim.envs.utils import AccessLevel
 from nasim_envs.pomdp_goal_logic import resolve_final_goal_targets
+from algos.safety_shield import SafetyShield, SafetyShieldConfig
 
 # 抑制环境初始化输出
 logging.getLogger("nasim").setLevel(logging.WARNING)
@@ -45,6 +46,11 @@ ALGO_SPECS: Dict[str, Dict[str, str]] = {
         "short": "PAPD",
         "ckpt_dir": os.path.join("pomdp_ckpt", "pomdp-papd", "ckpt"),
     },
+    "papd_shield": {
+        "display": "POMDP-PAPD+Shield",
+        "short": "PAPD+Shield",
+        "ckpt_dir": os.path.join("pomdp_ckpt", "pomdp-papd-shield", "ckpt"),
+    },
     "ppo_lagrangian": {
         "display": "POMDP-PPO-Lagrangian",
         "short": "PPO-L",
@@ -57,6 +63,7 @@ def _parse_iter_from_name(name: str) -> int:
     """从文件名中解析迭代号"""
     patterns = [
         r"pomdp-papd_iter_(\d+)",
+        r"pomdp-papd-shield_iter_(\d+)",
         r"pomdp-ppo-lagrangian_iter_(\d+)",
         r"pomdp-ppo_iter_(\d+)",
         r"iter_(\d+)",
@@ -125,17 +132,18 @@ def _select_algorithms() -> List[str]:
     print("\n可选算法：")
     print("  1. POMDP-PPO")
     print("  2. POMDP-PAPD")
-    print("  3. POMDP-PPO-Lagrangian")
+    print("  3. POMDP-PAPD+Shield")
+    print("  4. POMDP-PPO-Lagrangian")
 
-    mode = input("请选择对比算法数量 [2=两个算法, 3=三个算法] (默认 2): ").strip() or "2"
+    mode = input("请选择对比算法数量 [2=两个算法, 3=三个算法, 4=四个算法] (默认 2): ").strip() or "2"
     try:
         algo_count = int(mode)
     except ValueError:
         algo_count = 2
-    algo_count = 3 if algo_count == 3 else 2
+    algo_count = min(4, max(2, algo_count))
 
-    mapping = {"1": "ppo", "2": "papd", "3": "ppo_lagrangian"}
-    default_choice = "1,2" if algo_count == 2 else "1,2,3"
+    mapping = {"1": "ppo", "2": "papd", "3": "papd_shield", "4": "ppo_lagrangian"}
+    default_choice = {2: "1,2", 3: "1,2,3", 4: "1,2,3,4"}[algo_count]
 
     while True:
         raw = input(f"请输入要对比的算法编号，逗号分隔 (默认 {default_choice}): ").strip() or default_choice
@@ -197,6 +205,9 @@ def _extract_fairness_info(ckpt_path: str) -> Dict[str, Any]:
         "cost_limit": _cfg_value(cfg, "cost_limit"),
         "use_belief": _cfg_value(cfg, "use_belief"),
         "history_window": _cfg_value(cfg, "history_window"),
+        "shield_enabled": ckpt.get("shield_enabled", False),
+        "shield_mode": ckpt.get("shield_mode", "disabled"),
+        "shield_uses_belief": ckpt.get("shield_uses_belief", False),
     }
 
 
@@ -243,7 +254,7 @@ def print_fairness_summary(algo_keys: List[str], algo_data: Dict[str, Dict[str, 
             f"actor_lr={row['actor_lr']}, critic_lr={row['critic_lr']}, "
             f"steps_per_iter={row['steps_per_iter']}, protocol={row['training_protocol_version']}, "
             f"scene_mix={row['scene_mix_version']}, constraint={row['constraint_mode']}, "
-            f"use_belief={row['use_belief']}, history={row['history_window']}, cost_limit={row['cost_limit']}"
+            f"shield={row['shield_mode']}, use_belief={row['use_belief']}, history={row['history_window']}, cost_limit={row['cost_limit']}"
         )
 
         for field in compare_fields:
@@ -328,7 +339,9 @@ def create_pomdp_agent_from_checkpoint(ckpt_path: str, device: str = "cpu"):
         agent.belief_tracker.step_count = bt_state.get("step_count", 0)
         agent.belief_tracker._prev_obs = bt_state.get("prev_obs")
 
-    return agent, algo_name
+    shield_enabled = bool(ckpt.get("shield_enabled", False)) or "Shield" in str(algo_name)
+    shield = SafetyShield(SafetyShieldConfig()) if shield_enabled else None
+    return agent, algo_name, shield
 
 
 @dataclass
@@ -379,7 +392,7 @@ def evaluate_checkpoint_pomdp(
     """详细评估 POMDP checkpoint"""
 
     # 加载 agent
-    agent, algo_name = create_pomdp_agent_from_checkpoint(ckpt_path, device)
+    agent, algo_name, shield = create_pomdp_agent_from_checkpoint(ckpt_path, device)
 
     # ========== 统计变量 ==========
     # 基础统计
@@ -419,6 +432,9 @@ def evaluate_checkpoint_pomdp(
 
     # 每回合详情
     episode_details = []
+    shield_interventions = 0
+    shield_reranks = 0
+    shield_replaces = 0
 
     # 导入（移到循环外避免重复）
     import io
@@ -501,6 +517,24 @@ def evaluate_checkpoint_pomdp(
                     max_actions=env.action_space.n,
                 )
             a = sel["action"]
+            if shield is not None:
+                shield_decision = shield.review(
+                    agent=agent,
+                    obs=obs,
+                    belief=current_belief,
+                    original_action=int(a),
+                    action_mask=action_mask,
+                    max_actions=env.action_space.n,
+                    env=env,
+                    last_info=None,
+                )
+                if shield_decision["intervened"]:
+                    shield_interventions += 1
+                    if shield_decision["decision_type"] == "rerank":
+                        shield_reranks += 1
+                    elif shield_decision["decision_type"] == "replace":
+                        shield_replaces += 1
+                a = int(shield_decision["final_action"])
 
             # 边界检查
             if a >= env.action_space.n:
@@ -551,6 +585,13 @@ def evaluate_checkpoint_pomdp(
             # 更新信念状态
             agent.update_belief(obs, a, r, done, None)
             current_belief = agent.current_belief.copy()
+            if shield is not None:
+                shield.record_step(
+                    action=int(a),
+                    info=info_dict if isinstance(info_dict, dict) else {},
+                    reward=float(r),
+                    done=bool(done),
+                )
 
         # 判定成功 - 与MDP版本一致：攻破任意一台终点主机就算成功
         base_env_ref = get_base_env(env)
@@ -723,6 +764,9 @@ def evaluate_checkpoint_pomdp(
         "extended_summary": extended_summary,
         # 回合详情
         "episode_details": episode_details,
+        "shield_intervention_rate": float(shield_interventions / max(1, total_steps)) if shield is not None else 0.0,
+        "shield_rerank_rate": float(shield_reranks / max(1, total_steps)) if shield is not None else 0.0,
+        "shield_replace_rate": float(shield_replaces / max(1, total_steps)) if shield is not None else 0.0,
     }
 
 
@@ -748,6 +792,13 @@ def evaluate_all_checkpoints_pomdp(
         )
         results[iter_num] = result
         belief = result["belief_stats"]
+        shield_suffix = ""
+        if result.get("shield_intervention_rate", 0.0) > 0.0:
+            shield_suffix = (
+                f", shield={result['shield_intervention_rate']:.2f}/"
+                f"{result['shield_rerank_rate']:.2f}/"
+                f"{result['shield_replace_rate']:.2f}"
+            )
         print(
             f"  [{idx}/{len(checkpoints)}] iter={iter_num}: "
             f"succ={result['success_rate'] * 100:.1f}%, "
@@ -755,7 +806,7 @@ def evaluate_all_checkpoints_pomdp(
             f"key_risk={result['avg_key_attack_risk']:.3f}, "
             f"belief_det={belief['detection']:.3f}, "
             f"align={result['belief_alignment_score']:.3f}, "
-            f"steps={result['avg_steps']:.0f}"
+            f"steps={result['avg_steps']:.0f}{shield_suffix}"
         )
 
     return results

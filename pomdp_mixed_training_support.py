@@ -19,6 +19,7 @@ from algos.pomdp_ppo_lagrangian_agent import (
     POMDPPPOLagrangianAgent,
     POMDPPPOLagrangianConfig,
 )
+from algos.safety_shield import SafetyShield, SafetyShieldConfig
 from algos.papd_costs import get_adaptive_cost_limit
 from algos.checkpoint_selection import (
     build_risk_proxy,
@@ -270,6 +271,11 @@ def _append_train_row(csv_path: str, row: Dict[str, Any]) -> None:
         "stealth_ratio",
         "multistep_ratio",
         "standard_ratio",
+        "shield_intervention_rate",
+        "shield_rerank_rate",
+        "shield_replace_rate",
+        "shield_policy_risk",
+        "shield_exec_risk",
     ]
     write_header = _should_write_csv_header(csv_path)
     with open(csv_path, "a", encoding="utf-8") as f:
@@ -280,7 +286,7 @@ def _append_train_row(csv_path: str, row: Dict[str, Any]) -> None:
 
 def run_pomdp_mixed_training(
     *,
-    collect_trajectory_fn: Callable[..., Tuple[Dict[str, np.ndarray], List[Dict[str, Any]], Dict[str, float]]],
+    collect_trajectory_fn: Callable[..., Tuple[Dict[str, np.ndarray], List[Dict[str, Any]], Dict[str, float], Dict[str, float]]],
     build_checkpoint_fn: Callable[..., Dict[str, Any]],
     total_iters: int,
     algo_name: str,
@@ -305,6 +311,7 @@ def run_pomdp_mixed_training(
     cost_limit_policy: str,
     seed_policy: str,
     get_base_env: Callable[[Any], Any],
+    shield_enabled: bool,
 ) -> None:
     protocol_meta = {
         "training_protocol_version": training_protocol_version,
@@ -315,12 +322,17 @@ def run_pomdp_mixed_training(
         "cost_limit_policy": cost_limit_policy,
         "seed_policy": seed_policy,
         "steps_per_iter": int(steps_per_iter),
+        "shield_enabled": bool(shield_enabled),
+        "shield_mode": "soft_dynamic_v1" if shield_enabled else "disabled",
+        "shield_uses_belief": bool(shield_enabled),
+        "shield_reorder_only": bool(shield_enabled),
     }
 
     agent: POMDPAgent | POMDPPPOLagrangianAgent | None = None
     best_success_record: Dict[str, Any] | None = None
     best_risk_record: Dict[str, Any] | None = None
     printed_model_info = False
+    shield_cfg = SafetyShieldConfig()
 
     for it in range(1, total_iters + 1):
         scene_count = mixed_scenes_per_update
@@ -424,13 +436,15 @@ def run_pomdp_mixed_training(
         extra_steps = steps_per_iter % scene_count
         traj_parts: List[Dict[str, np.ndarray]] = []
         ep_stats: List[Dict[str, Any]] = []
+        shield_stats_parts: List[Dict[str, float]] = []
         scene_limits: Dict[int, float] = {}
 
         for scene_idx, scene in enumerate(scenes):
             scene_steps = steps_per_scene + (1 if scene_idx < extra_steps else 0)
             scene_limit = float(scene.get("adaptive_limit") or 0.50)
             scene_limits[scene_idx] = scene_limit
-            traj_part, ep_stats_part, _ = collect_trajectory_fn(
+            shield = SafetyShield(shield_cfg) if shield_enabled else None
+            traj_part, ep_stats_part, _, shield_stats_part = collect_trajectory_fn(
                 scene["env"],
                 agent,
                 scene_steps,
@@ -442,9 +456,11 @@ def run_pomdp_mixed_training(
                 scene_cost_scale=float(scene.get("adaptive_limit") or 1.0),
                 start_hosts_display=scene["start_hosts_init"],
                 scene_label=scene["scenario_brief"],
+                shield=shield,
             )
             traj_parts.append(traj_part)
             ep_stats.extend(ep_stats_part)
+            shield_stats_parts.append(shield_stats_part)
 
         traj = _merge_trajectories(traj_parts)
         update_stats = agent.update(traj, scene_limits=scene_limits if use_constraint else None)
@@ -479,15 +495,31 @@ def run_pomdp_mixed_training(
                 attack_counts[key] += float(methods.get(key, 0.0))
             total_attack_steps += float(sum(methods.values()))
         attack_ratios = {k: (v / total_attack_steps if total_attack_steps > 0 else 0.0) for k, v in attack_counts.items()}
+        shield_stats = {
+            "intervention_rate": float(np.mean([s.get("intervention_rate", 0.0) for s in shield_stats_parts])) if shield_stats_parts else 0.0,
+            "rerank_rate": float(np.mean([s.get("rerank_rate", 0.0) for s in shield_stats_parts])) if shield_stats_parts else 0.0,
+            "replace_rate": float(np.mean([s.get("replace_rate", 0.0) for s in shield_stats_parts])) if shield_stats_parts else 0.0,
+            "avg_shield_risk_score": float(np.mean([s.get("avg_shield_risk_score", 0.0) for s in shield_stats_parts])) if shield_stats_parts else 0.0,
+            "avg_policy_action_risk": float(np.mean([s.get("avg_policy_action_risk", 0.0) for s in shield_stats_parts])) if shield_stats_parts else 0.0,
+            "avg_executed_action_risk": float(np.mean([s.get("avg_executed_action_risk", 0.0) for s in shield_stats_parts])) if shield_stats_parts else 0.0,
+        }
 
         lambda_value = float(update_stats.get("lambda", 0.0))
         eta_value = float(update_stats.get("eta", 0.0))
+        shield_suffix = f" | shield={shield_stats['intervention_rate']:.2f}" if shield_enabled else ""
         print(
             f"[NASim-{algo_name}] 迭代={it:3d} | 混合场景={scene_count}, 动作=[{' | '.join(action_mix_briefs)}], "
             f"终点候选=[{' | '.join(scene_goal_briefs)}] | 采样步数={steps_per_iter} | 平均奖励={mean_reward:.3f} | "
             f"平均检测cost(raw)={mean_cost:.3f} | λ={lambda_value:.3f} | η={eta_value:.4f} | "
             f"Jc(scene-agg)={scene_agg_cost:.2f} | Jr={float(update_stats.get('Jr', mean_reward)):.2f} | limit={scene_limit_mean}"
+            f"{shield_suffix}"
         )
+        if shield_enabled:
+            print(
+                f"    [安全盾] 干预率={shield_stats['intervention_rate']:.2f}, rerank={shield_stats['rerank_rate']:.2f}, "
+                f"replace={shield_stats['replace_rate']:.2f}, 原始风险={shield_stats['avg_policy_action_risk']:.3f}, "
+                f"执行风险={shield_stats['avg_executed_action_risk']:.3f}"
+            )
         print(
             f"    [回合统计] 回合数={len(ep_stats)}, 平均步数={avg_steps:.1f}, 平均整局奖励={avg_ep_reward:.1f}, "
             f">>> 成功比例={success_rate:.2f} <<<"
@@ -522,6 +554,11 @@ def run_pomdp_mixed_training(
                 "stealth_ratio": round(attack_ratios["stealth"], 6),
                 "multistep_ratio": round(attack_ratios["multistep"], 6),
                 "standard_ratio": round(attack_ratios["standard"], 6),
+                "shield_intervention_rate": round(shield_stats["intervention_rate"], 6),
+                "shield_rerank_rate": round(shield_stats["rerank_rate"], 6),
+                "shield_replace_rate": round(shield_stats["replace_rate"], 6),
+                "shield_policy_risk": round(shield_stats["avg_policy_action_risk"], 6),
+                "shield_exec_risk": round(shield_stats["avg_executed_action_risk"], 6),
             },
         )
 

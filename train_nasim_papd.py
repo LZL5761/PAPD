@@ -33,6 +33,7 @@ from algos.checkpoint_selection import (
 from algos.papd_agent import PAPDConfig, PAPDAgent
 from algos.papd_costs import compute_weighted_detect_cost, get_adaptive_cost_limit
 from algos.ppo_lagrangian_agent import PPOLagrangianConfig, PPOLagrangianAgent
+from algos.safety_shield import SafetyShield, SafetyShieldConfig
 
 
 def get_base_env(env):
@@ -105,7 +106,8 @@ def collect_trajectory(
     start_hosts_display: List[Tuple[int, int]] | None = None,
     scene_label: str | None = None,
     record_action_masks: bool = False,
-) -> Tuple[Dict[str, np.ndarray], List[Dict[str, Any]], Dict[str, float]]:
+    shield: SafetyShield | None = None,
+) -> Tuple[Dict[str, np.ndarray], List[Dict[str, Any]], Dict[str, float], Dict[str, float]]:
     obs_buf: List[np.ndarray] = []
     act_buf: List[int] = []
     logp_buf: List[float] = []
@@ -153,6 +155,13 @@ def collect_trajectory(
     # 动作掩码相关统计: 统计每步可用动作数量, 便于在日志中观察 mask 效果
     mask_steps = 0
     mask_valid_actions_sum = 0.0
+    shield_steps = 0
+    shield_interventions = 0
+    shield_reranks = 0
+    shield_replaces = 0
+    shield_risk_sum = 0.0
+    shield_policy_risk_sum = 0.0
+    shield_executed_risk_sum = 0.0
 
     # 仅对本 episode 记录"首次变为 reachable 的 host"，用于探索奖励
     ep_seen_reachable_hosts: set[Tuple[int, int]] = set()
@@ -161,6 +170,8 @@ def collect_trajectory(
     EXPLORATION_NEW_HOST_BONUS = 0.3
 
     obs, info = env.reset()
+    if shield is not None:
+        shield.reset_episode()
     steps_collected = 0
 
     step_limit = 200
@@ -210,7 +221,8 @@ def collect_trajectory(
                 action_mask = None
 
         sel = agent.select_action(obs, action_mask=action_mask, max_actions=env.action_space.n)
-        a = sel["action"]
+        policy_action = sel["action"]
+        a = policy_action
         logp = sel["logp"]
         stored_action_mask = None
         if record_action_masks:
@@ -221,12 +233,44 @@ def collect_trajectory(
             else:
                 stored_action_mask[: min(env.action_space.n, mask_storage_dim)] = True
 
+        shield_info = None
+        if shield is not None:
+            shield_info = shield.review(
+                agent=agent,
+                obs=obs,
+                original_action=policy_action,
+                action_mask=action_mask,
+                max_actions=env.action_space.n,
+                env=env,
+                last_info=info or {},
+            )
+            a = int(shield_info["final_action"])
+            if a != int(policy_action):
+                logp = shield.compute_action_logp(
+                    agent=agent,
+                    obs=obs,
+                    action=a,
+                    action_mask=action_mask,
+                    max_actions=env.action_space.n,
+                )
+            shield_steps += 1
+            shield_risk_sum += float(shield_info.get("shield_risk_score", 0.0))
+            shield_policy_risk_sum += float(shield_info.get("original_risk", 0.0))
+            shield_executed_risk_sum += float(shield_info.get("executed_risk", 0.0))
+            if shield_info.get("intervened", False):
+                shield_interventions += 1
+            if shield_info.get("decision_type") == "rerank":
+                shield_reranks += 1
+            elif shield_info.get("decision_type") == "replace":
+                shield_replaces += 1
+
         # 动作边界检查（双重保护）
         if a >= env.action_space.n:
             print(f"[ERROR] 动作越界: a={a}, max_action={env.action_space.n-1}")
             a = env.action_space.n - 1  # 使用最大有效动作
 
         action_target_subnet = None
+        action_target_tuple = None
         action_is_remote = False
         try:
             action_obj = None
@@ -239,10 +283,12 @@ def collect_trajectory(
                 target = getattr(action_obj, "target", None)
                 if target is not None:
                     action_target_subnet = int(target[0])
+                    action_target_tuple = (int(target[0]), int(target[1]))
                 if hasattr(action_obj, "is_remote"):
                     action_is_remote = bool(action_obj.is_remote())
         except Exception:
             action_target_subnet = None
+            action_target_tuple = None
             action_is_remote = False
 
         next_obs, r_raw, done, info = env.step(a)
@@ -258,6 +304,8 @@ def collect_trajectory(
 
         # 攻击方式统计: 记录使用的攻击方式
         info_dict = info or {}
+        if action_target_tuple is not None:
+            info_dict["action_target"] = action_target_tuple
         attack_method = info_dict.get("attack_method", "standard")
         if attack_method in attack_method_stats:
             attack_method_stats[attack_method] += 1
@@ -284,6 +332,14 @@ def collect_trajectory(
         )
         raw_c = float(c)
         c = raw_c
+
+        if shield is not None:
+            shield.record_step(
+                action=int(a),
+                info=info_dict,
+                reward=float(r_raw),
+                done=bool(done),
+            )
 
         # 严格成功定义：
         # episode 内只要有任意"最终目标子网(final goal_subnets)里的敏感主机"达到 ROOT 权限，就算成功
@@ -495,6 +551,8 @@ def collect_trajectory(
             ep_depth_increase_count = 0
             attack_method_stats = {k: 0 for k in attack_method_stats}
             obs, info = env.reset()
+            if shield is not None:
+                shield.reset_episode()
 
     traj = {
         "obs": np.asarray(obs_buf, dtype=np.float32),
@@ -532,7 +590,19 @@ def collect_trajectory(
             "valid_ratio": float(valid_ratio),
         }
 
-    return traj, ep_stats, mask_stats
+    shield_stats: Dict[str, float] = {}
+    if shield_steps > 0:
+        shield_stats = {
+            "shield_steps": float(shield_steps),
+            "intervention_rate": float(shield_interventions / shield_steps),
+            "rerank_rate": float(shield_reranks / shield_steps),
+            "replace_rate": float(shield_replaces / shield_steps),
+            "avg_shield_risk_score": float(shield_risk_sum / shield_steps),
+            "avg_policy_action_risk": float(shield_policy_risk_sum / shield_steps),
+            "avg_executed_action_risk": float(shield_executed_risk_sum / shield_steps),
+        }
+
+    return traj, ep_stats, mask_stats, shield_stats
 
 
 def _merge_trajectories(trajs: List[Dict[str, np.ndarray]]) -> Dict[str, np.ndarray]:
@@ -779,11 +849,51 @@ def _build_protocol_metadata(*, steps_per_iter: int) -> Dict[str, Any]:
     }
 
 
+def _build_shield_metadata(enabled: bool) -> Dict[str, Any]:
+    if not enabled:
+        return {
+            "shield_enabled": False,
+            "shield_mode": "disabled",
+            "shield_uses_belief": False,
+            "shield_reorder_only": False,
+        }
+    return {
+        "shield_enabled": True,
+        "shield_mode": "soft_dynamic_v1",
+        "shield_uses_belief": False,
+        "shield_reorder_only": True,
+    }
+
+
+def _merge_shield_stats(shield_stats_list: List[Dict[str, float]]) -> Dict[str, float]:
+    total_steps = sum(float(ms.get("shield_steps", 0.0)) for ms in shield_stats_list if ms)
+    if total_steps <= 0.0:
+        return {}
+
+    def _weighted_mean(key: str) -> float:
+        return sum(
+            float(ms.get(key, 0.0)) * float(ms.get("shield_steps", 0.0))
+            for ms in shield_stats_list
+            if ms
+        ) / total_steps
+
+    return {
+        "shield_steps": float(total_steps),
+        "intervention_rate": _weighted_mean("intervention_rate"),
+        "rerank_rate": _weighted_mean("rerank_rate"),
+        "replace_rate": _weighted_mean("replace_rate"),
+        "avg_shield_risk_score": _weighted_mean("avg_shield_risk_score"),
+        "avg_policy_action_risk": _weighted_mean("avg_policy_action_risk"),
+        "avg_executed_action_risk": _weighted_mean("avg_executed_action_risk"),
+    }
+
+
 def _run_mixed_scene_training(
     *,
     total_iters: int,
     algo_name: str,
     use_constraint: bool,
+    shield_enabled: bool,
     enable_multipath: bool,
     device: str,
     min_hosts: int,
@@ -797,7 +907,11 @@ def _run_mixed_scene_training(
 ) -> None:
     agent: PAPDAgent | PPOLagrangianAgent | None = None
     printed_model_info = False
-    protocol_meta = _build_protocol_metadata(steps_per_iter=steps_per_iter)
+    protocol_meta = {
+        **_build_protocol_metadata(steps_per_iter=steps_per_iter),
+        **_build_shield_metadata(shield_enabled),
+    }
+    shield_cfg = SafetyShieldConfig()
 
     for it in range(1, total_iters + 1):
         scene_count = MIXED_SCENES_PER_UPDATE
@@ -908,13 +1022,15 @@ def _run_mixed_scene_training(
         traj_parts: List[Dict[str, np.ndarray]] = []
         ep_stats: List[Dict[str, Any]] = []
         mask_stats_list: List[Dict[str, float]] = []
+        shield_stats_list: List[Dict[str, float]] = []
         scene_limits: Dict[int, float] = {}
 
         for scene_idx, scene in enumerate(scenes):
             scene_steps = steps_per_scene + (1 if scene_idx < extra_steps else 0)
             scene_limit = float(scene.get("adaptive_limit") or 0.50)
             scene_limits[scene_idx] = scene_limit
-            traj_part, ep_stats_part, mask_stats_part = collect_trajectory(
+            shield = SafetyShield(shield_cfg) if shield_enabled else None
+            traj_part, ep_stats_part, mask_stats_part, shield_stats_part = collect_trajectory(
                 scene["env"],
                 agent,
                 scene_steps,
@@ -924,14 +1040,18 @@ def _run_mixed_scene_training(
                 scene_cost_scale=float(scene.get("adaptive_limit") or 1.0),
                 start_hosts_display=scene["start_hosts_init"],
                 scene_label=scene["scenario_brief"],
+                shield=shield,
             )
             traj_parts.append(traj_part)
             ep_stats.extend(ep_stats_part)
             if mask_stats_part:
                 mask_stats_list.append(mask_stats_part)
+            if shield_stats_part:
+                shield_stats_list.append(shield_stats_part)
 
         traj = _merge_trajectories(traj_parts)
         mask_stats = _merge_mask_stats(mask_stats_list)
+        shield_stats = _merge_shield_stats(shield_stats_list)
         stats = agent.update(traj, scene_limits=scene_limits if use_constraint else None)
 
         mean_rew = float(traj["rew"].mean()) if traj["rew"].size > 0 else 0.0
@@ -946,6 +1066,11 @@ def _run_mixed_scene_training(
             f"λ={stats['lambda']:.3f} | η={eta_actor:.4f} | "
             f"{'Jc(scene-agg)' if use_constraint else 'Jc'}={stats['J_cost']:.2f} | "
             f"Jr={stats['J_reward']:.2f} | limit={stats.get('cost_limit', 'N/A')}"
+            + (
+                f" | shield={shield_stats.get('intervention_rate', 0.0):.2f}"
+                if shield_enabled and shield_stats
+                else ""
+            )
         )
 
         if mask_stats:
@@ -953,6 +1078,14 @@ def _run_mixed_scene_training(
                 f"    [动作掩码] 采样步数={int(mask_stats['mask_steps'])}, "
                 f"平均可用动作数={mask_stats['avg_valid_per_step']:.1f}, "
                 f"有效动作比例={mask_stats['valid_ratio']:.2f}"
+            )
+        if shield_enabled and shield_stats:
+            print(
+                f"    [安全盾] 干预率={shield_stats['intervention_rate']:.2f}, "
+                f"rerank={shield_stats['rerank_rate']:.2f}, "
+                f"replace={shield_stats['replace_rate']:.2f}, "
+                f"原始风险={shield_stats['avg_policy_action_risk']:.3f}, "
+                f"执行风险={shield_stats['avg_executed_action_risk']:.3f}"
             )
 
         avg_steps = 0.0
@@ -1021,7 +1154,13 @@ def _run_mixed_scene_training(
                     f"{it},1,{iter_tag},{mean_rew:.6f},{mean_cost:.6f},"
                     f"{stats['J_cost']:.6f},{stats['J_reward']:.6f},{stats['lambda']:.6f},"
                     f"{avg_steps:.6f},{strict_succ_ratio:.6f},{avg_first_step:.6f},"
-                    f"{direct_ratio:.6f},{stealth_ratio:.6f},{multistep_ratio:.6f}\n"
+                    f"{direct_ratio:.6f},{stealth_ratio:.6f},{multistep_ratio:.6f},"
+                    f"{shield_stats.get('intervention_rate', 0.0):.6f},"
+                    f"{shield_stats.get('rerank_rate', 0.0):.6f},"
+                    f"{shield_stats.get('replace_rate', 0.0):.6f},"
+                    f"{shield_stats.get('avg_shield_risk_score', 0.0):.6f},"
+                    f"{shield_stats.get('avg_policy_action_risk', 0.0):.6f},"
+                    f"{shield_stats.get('avg_executed_action_risk', 0.0):.6f}\n"
                 )
         except Exception:
             pass
@@ -1031,6 +1170,8 @@ def _run_mixed_scene_training(
                 ckpt_filename = f"ppol_iter_{it:05d}.pt"
             elif algo_name == "PPO":
                 ckpt_filename = f"ppo_iter_{it:05d}.pt"
+            elif algo_name == "PAPD+Shield":
+                ckpt_filename = f"papd_shield_iter_{it:05d}.pt"
             else:
                 ckpt_filename = f"papd_iter_{it:05d}.pt"
             ckpt_path = os.path.join(ckpt_dir, ckpt_filename)
@@ -1074,11 +1215,12 @@ def train_nasim_papd() -> None:
     else:
         ckpt_interval = 0
 
-    # 选择算法模式: 1 = 纯 PPO (无代价约束), 2 = PAPD (默认), 3 = PPO-Lagrangian
+    # 选择算法模式: 1 = 纯 PPO (无代价约束), 2 = PAPD (默认), 3 = PPO-Lagrangian, 4 = PAPD+Shield
     try:
-        mode_str = input("请选择算法模式 [1=纯 PPO, 2=PAPD, 3=PPO-Lagrangian] (默认 2): ").strip()
+        mode_str = input("请选择算法模式 [1=纯 PPO, 2=PAPD, 3=PPO-Lagrangian, 4=PAPD+Shield] (默认 2): ").strip()
     except EOFError:
         mode_str = ""
+    shield_enabled = False
     if mode_str == "1":
         use_constraint = False
         algo_name = "PPO"
@@ -1087,6 +1229,11 @@ def train_nasim_papd() -> None:
         use_constraint = True
         algo_name = "PPO-Lagrangian"
         print("[NASim] 使用 PPO-Lagrangian 模式 (固定lr + 简单梯度上升lambda)")
+    elif mode_str == "4":
+        use_constraint = True
+        algo_name = "PAPD+Shield"
+        shield_enabled = True
+        print("[NASim] 使用 PAPD+Shield 模式 (PAPD + 轻量动态软盾)")
     else:
         use_constraint = True
         algo_name = "PAPD"
@@ -1131,6 +1278,9 @@ def train_nasim_papd() -> None:
     elif algo_name == "PPO-Lagrangian":
         ckpt_subdir = "checkpoints_ppo_lagrangian"
         log_filename = "train_stats_ppo_lagrangian.csv"
+    elif algo_name == "PAPD+Shield":
+        ckpt_subdir = "checkpoints_papd_shield"
+        log_filename = "train_stats_papd_shield.csv"
     else:  # PAPD
         ckpt_subdir = "checkpoints_papd"
         log_filename = "train_stats_papd.csv"
@@ -1147,7 +1297,9 @@ def train_nasim_papd() -> None:
         try:
             with open(log_path, "w", encoding="utf-8") as f:
                 f.write(
-                    "iter,run_idx,iter_tag,mean_rew,mean_cost,J_cost,J_reward,lambda,avg_steps,success_ratio,avg_first_step,direct_ratio,stealth_ratio,multistep_ratio\n"
+                    "iter,run_idx,iter_tag,mean_rew,mean_cost,J_cost,J_reward,lambda,avg_steps,success_ratio,avg_first_step,"
+                    "direct_ratio,stealth_ratio,multistep_ratio,shield_intervention_rate,shield_rerank_rate,"
+                    "shield_replace_rate,avg_shield_risk_score,avg_policy_action_risk,avg_executed_action_risk\n"
                 )
         except Exception:
             pass
@@ -1156,6 +1308,7 @@ def train_nasim_papd() -> None:
         total_iters=total_iters,
         algo_name=algo_name,
         use_constraint=use_constraint,
+        shield_enabled=shield_enabled,
         enable_multipath=enable_multipath,
         device=device,
         min_hosts=min_hosts,
@@ -1375,7 +1528,7 @@ def train_nasim_papd() -> None:
         for run_idx in range(1, repeat_runs + 1):
             # 在当前随机场景上收集轨迹并训练
             assert agent is not None
-            traj, ep_stats, mask_stats = collect_trajectory(
+            traj, ep_stats, mask_stats, _shield_stats = collect_trajectory(
                 env, agent, steps_per_iter, final_goal_subnets
             )
 

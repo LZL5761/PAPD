@@ -26,6 +26,7 @@ from nasim_envs.pomdp_goal_logic import (
 from nasim_envs.pomdp_multipath_env import make_random_nasim_pomdp_multipath_env
 from algos.papd_pomdp_agent import POMDPConfig, POMDPAgent
 from algos.pomdp_ppo_lagrangian_agent import POMDPPPOLagrangianConfig, POMDPPPOLagrangianAgent
+from algos.safety_shield import SafetyShield, SafetyShieldConfig
 from algos.papd_costs import compute_weighted_detect_cost, get_adaptive_cost_limit
 from algos.checkpoint_selection import (
     build_risk_proxy,
@@ -52,6 +53,40 @@ CONSTRAINT_MODE = "per_scene_aggregate"
 COST_LIMIT_POLICY = "adaptive_per_scene_limit"
 SEED_POLICY = "ENV_BASE_SEED + per_iter_offset"
 POMDP_FIXED_NUM_HOSTS = 8
+
+
+def _build_shield_metadata(enabled: bool) -> Dict[str, Any]:
+    if not enabled:
+        return {
+            "shield_enabled": False,
+            "shield_mode": "disabled",
+            "shield_uses_belief": False,
+            "shield_reorder_only": False,
+        }
+    return {
+        "shield_enabled": True,
+        "shield_mode": "soft_dynamic_v1",
+        "shield_uses_belief": True,
+        "shield_reorder_only": True,
+    }
+
+
+def _merge_shield_stats(stats_list: List[Dict[str, float]]) -> Dict[str, float]:
+    if not stats_list:
+        return {}
+    keys = [
+        "intervention_rate",
+        "rerank_rate",
+        "replace_rate",
+        "avg_shield_risk_score",
+        "avg_policy_action_risk",
+        "avg_executed_action_risk",
+    ]
+    merged: Dict[str, float] = {}
+    for key in keys:
+        values = [float(s.get(key, 0.0)) for s in stats_list if key in s]
+        merged[key] = float(np.mean(values)) if values else 0.0
+    return merged
 
 
 def get_base_env(env):
@@ -302,7 +337,8 @@ def collect_trajectory(
     scene_cost_scale: float | None = None,
     start_hosts_display: List[Tuple[int, int]] | None = None,
     scene_label: str | None = None,
-) -> Tuple[Dict[str, np.ndarray], List[Dict[str, Any]], Dict[str, float]]:
+    shield: SafetyShield | None = None,
+) -> Tuple[Dict[str, np.ndarray], List[Dict[str, Any]], Dict[str, float], Dict[str, float]]:
     """Collect trajectory with belief state."""
     obs_buf: List[np.ndarray] = []
     act_buf: List[int] = []
@@ -370,6 +406,12 @@ def collect_trajectory(
     belief_uncertainty_list = []
     belief_stability_list = []
     belief_volatility_list = []
+    shield_decisions = 0
+    shield_reranks = 0
+    shield_replaces = 0
+    shield_risk_scores: List[float] = []
+    policy_action_risks: List[float] = []
+    executed_action_risks: List[float] = []
 
     steps_collected = 0
     ep_steps = 0
@@ -402,6 +444,37 @@ def collect_trajectory(
         a = sel["action"]
         logp = sel["logp"]
         current_belief = sel["belief"]
+
+        if shield is not None:
+            shield_decision = shield.review(
+                agent=agent,
+                obs=obs,
+                belief=current_belief,
+                original_action=int(a),
+                action_mask=action_mask,
+                max_actions=env.action_space.n,
+                env=env,
+                last_info=info if isinstance(info, dict) else None,
+            )
+            policy_action_risks.append(float(shield_decision.get("original_risk", 0.0)))
+            executed_action_risks.append(float(shield_decision.get("executed_risk", 0.0)))
+            shield_risk_scores.append(float(shield_decision["shield_risk_score"]))
+            if shield_decision["intervened"]:
+                shield_decisions += 1
+                if shield_decision["decision_type"] == "rerank":
+                    shield_reranks += 1
+                elif shield_decision["decision_type"] == "replace":
+                    shield_replaces += 1
+            if int(shield_decision["final_action"]) != int(a):
+                logp = shield.compute_action_logp(
+                    agent=agent,
+                    obs=obs,
+                    belief=current_belief,
+                    action=int(shield_decision["final_action"]),
+                    action_mask=action_mask,
+                    max_actions=env.action_space.n,
+                )
+            a = int(shield_decision["final_action"])
 
         # 信念统计
         if len(current_belief) >= 3:
@@ -601,6 +674,13 @@ def collect_trajectory(
 
         # 更新信念 (现在支持 obs_history)
         next_belief = agent.update_belief(next_obs, a, reward, done, obs_history)
+        if shield is not None:
+            shield.record_step(
+                action=int(a),
+                info=info_dict if isinstance(info_dict, dict) else {},
+                reward=float(reward),
+                done=bool(done),
+            )
 
         # 记录 - 使用copy避免内存问题
         obs_buf.append(obs.copy())
@@ -720,7 +800,16 @@ def collect_trajectory(
         "mean_belief_volatility": np.mean(belief_volatility_list) if belief_volatility_list else 0.0,
     }
 
-    return traj, ep_stats, stats
+    shield_stats = {
+        "intervention_rate": float(shield_decisions / max(1, len(act_buf))),
+        "rerank_rate": float(shield_reranks / max(1, len(act_buf))),
+        "replace_rate": float(shield_replaces / max(1, len(act_buf))),
+        "avg_shield_risk_score": float(np.mean(shield_risk_scores)) if shield_risk_scores else 0.0,
+        "avg_policy_action_risk": float(np.mean(policy_action_risks)) if policy_action_risks else 0.0,
+        "avg_executed_action_risk": float(np.mean(executed_action_risks)) if executed_action_risks else 0.0,
+    }
+
+    return traj, ep_stats, stats, shield_stats
 
 
 def train_nasim_pomdp() -> None:
@@ -756,16 +845,23 @@ def train_nasim_pomdp() -> None:
     else:
         ckpt_interval = 0
 
-    # 算法模式选择: 1 = 纯 PPO, 2 = PAPD, 3 = PPO-Lagrangian
+    # 算法模式选择: 1 = 纯 PPO, 2 = PAPD, 3 = PPO-Lagrangian, 4 = PAPD+Shield
     try:
-        mode_str = input("请选择算法模式 [1=纯 PPO, 2=PAPD, 3=PPO-Lagrangian] (默认 2): ").strip()
+        mode_str = input("请选择算法模式 [1=纯 PPO, 2=PAPD, 3=PPO-Lagrangian, 4=PAPD+Shield] (默认 2): ").strip()
     except EOFError:
         mode_str = ""
+    shield_enabled = False
     if mode_str == "1":
         use_constraint = False
         algo_name = "POMDP-PPO"
         use_ppo_lagrangian = False
         print("[POMDP] 使用纯 PPO 模式（无约束）")
+    elif mode_str == "4":
+        use_constraint = True
+        algo_name = "POMDP-PAPD+Shield"
+        use_ppo_lagrangian = False
+        shield_enabled = True
+        print("[POMDP] 使用 PAPD+Shield 模式 (PAPD + 轻量动态软盾)")
     elif mode_str == "3":
         use_constraint = True
         algo_name = "POMDP-PPO-Lagrangian"
@@ -802,6 +898,8 @@ def train_nasim_pomdp() -> None:
     pomdp_dir = "pomdp_ckpt"
     if use_ppo_lagrangian:
         algo_dir = os.path.join(pomdp_dir, "pomdp-ppo-lagrangian")
+    elif shield_enabled:
+        algo_dir = os.path.join(pomdp_dir, "pomdp-papd-shield")
     else:
         algo_dir = os.path.join(pomdp_dir, algo_name.lower())
     os.makedirs(algo_dir, exist_ok=True)
@@ -845,6 +943,8 @@ def train_nasim_pomdp() -> None:
     csv_path: str
     if use_ppo_lagrangian:
         csv_path = os.path.join(algo_dir, "train_stats_pomdp-ppo-lagrangian.csv")
+    elif shield_enabled:
+        csv_path = os.path.join(algo_dir, "train_stats_pomdp-papd-shield.csv")
     else:
         csv_path = os.path.join(algo_dir, f"train_stats_{algo_name.lower()}.csv")
 
@@ -898,6 +998,7 @@ def train_nasim_pomdp() -> None:
         cost_limit_policy=COST_LIMIT_POLICY,
         seed_policy=SEED_POLICY,
         get_base_env=get_base_env,
+        shield_enabled=shield_enabled,
     )
     return
 
