@@ -524,6 +524,7 @@ def evaluate_checkpoint_pomdp(
                     max_actions=env.action_space.n,
                 )
             a = sel["action"]
+            shield_decision = None
             if shield is not None:
                 shield_decision = shield.review(
                     agent=agent,
@@ -598,6 +599,8 @@ def evaluate_checkpoint_pomdp(
                     info=info_dict if isinstance(info_dict, dict) else {},
                     reward=float(r),
                     done=bool(done),
+                    belief=current_belief,
+                    decision_type=(shield_decision or {}).get("decision_type", "allow"),
                 )
 
         # 判定成功 - 与MDP版本一致：攻破任意一台终点主机就算成功

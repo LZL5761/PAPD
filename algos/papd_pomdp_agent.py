@@ -98,6 +98,7 @@ class POMDPConfig:
     value_coef: float = 0.5
     use_constraint: bool = True
     lambda_init: float = 0.0
+    shield_lambda_beta: float = 0.30
 
     # PAPD adaptive LR hyperparameters
     use_invlin: bool = True
@@ -499,8 +500,15 @@ class POMDPAgent:
                 scene_limits=scene_limits,
                 default_limit=cfg.cost_limit,
             )
+            shield_pressure_mean = 0.0
+            shield_aux_gap = 0.0
+            if "shield_pressure" in traj and len(traj["shield_pressure"]) > 0:
+                shield_pressure = torch.as_tensor(traj["shield_pressure"], dtype=torch.float32, device=self.device)
+                shield_pressure = torch.where(torch.isfinite(shield_pressure), shield_pressure, torch.zeros_like(shield_pressure))
+                shield_pressure_mean = float(shield_pressure.mean().item())
+                shield_aux_gap = float(cfg.shield_lambda_beta * shield_pressure_mean)
             if cfg.use_constraint:
-                g_k = constraint_gap
+                g_k = constraint_gap + shield_aux_gap
                 self._lambda_int = torch.clamp(self._lambda_int + g_k, min=0.0)
 
                 g_prev = self._prev_Jc
@@ -520,6 +528,8 @@ class POMDPAgent:
             "J_reward": float(ret_r.mean().item()),
             "eta_actor": float(eta),
             "cost_limit": effective_limit,
+            "shield_pressure_mean": float(shield_pressure_mean),
+            "shield_aux_gap": float(shield_aux_gap),
         }
 
     def set_cost_limit(self, new_limit: float) -> None:

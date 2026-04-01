@@ -300,6 +300,8 @@ def _append_train_row(csv_path: str, row: Dict[str, Any]) -> None:
         "shield_policy_risk",
         "shield_exec_risk",
         "pomdp_dense_bonus_mean",
+        "shield_pressure_mean",
+        "shield_aux_gap",
         "shield_mode_relaxed_rate",
         "shield_mode_normal_rate",
         "shield_mode_guarded_rate",
@@ -590,6 +592,11 @@ def run_pomdp_mixed_training(
                 f"guarded={shield_stats.get('shield_mode_guarded_rate', 0.0):.2f}, "
                 f"switches={shield_stats.get('shield_mode_switches', 0.0):.1f}"
             )
+        if shield_enabled:
+            print(
+                f"    [弱耦合] shield_pressure={float(update_stats.get('shield_pressure_mean', 0.0)):.3f}, "
+                f"aux_gap={float(update_stats.get('shield_aux_gap', 0.0)):.3f}"
+            )
         print(
             f"    [POMDP] dense_bonus={float(update_stats.get('pomdp_dense_bonus_mean', 0.0)):.3f}, "
             f"mask={primary_scene.get('pomdp_mask_version', pomdp_mask_version)}"
@@ -627,6 +634,8 @@ def run_pomdp_mixed_training(
                 "shield_policy_risk": round(shield_stats["avg_policy_action_risk"], 6),
                 "shield_exec_risk": round(shield_stats["avg_executed_action_risk"], 6),
                 "pomdp_dense_bonus_mean": round(float(update_stats.get("pomdp_dense_bonus_mean", 0.0)), 6),
+                "shield_pressure_mean": round(float(update_stats.get("shield_pressure_mean", 0.0)), 6),
+                "shield_aux_gap": round(float(update_stats.get("shield_aux_gap", 0.0)), 6),
                 "shield_mode_relaxed_rate": round(shield_stats["shield_mode_relaxed_rate"], 6),
                 "shield_mode_normal_rate": round(shield_stats["shield_mode_normal_rate"], 6),
                 "shield_mode_guarded_rate": round(shield_stats["shield_mode_guarded_rate"], 6),

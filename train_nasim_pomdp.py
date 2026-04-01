@@ -426,6 +426,7 @@ def collect_trajectory(
     shield_risk_scores: List[float] = []
     policy_action_risks: List[float] = []
     executed_action_risks: List[float] = []
+    shield_pressure_buf: List[float] = []
 
     steps_collected = 0
     ep_steps = 0
@@ -459,6 +460,7 @@ def collect_trajectory(
         logp = sel["logp"]
         current_belief = sel["belief"]
 
+        shield_decision = None
         if shield is not None:
             shield_decision = shield.review(
                 agent=agent,
@@ -489,6 +491,29 @@ def collect_trajectory(
                     max_actions=env.action_space.n,
                 )
             a = int(shield_decision["final_action"])
+
+            belief_pressure = 0.0
+            if len(current_belief) >= 3:
+                belief_pressure = max(
+                    float(current_belief[0]),
+                    float(current_belief[1]),
+                    float(current_belief[2]),
+                )
+            mode_bonus = {
+                "relaxed": 0.00,
+                "normal": 0.08,
+                "guarded": 0.18,
+            }.get(str(shield_decision.get("mode", "normal")), 0.08)
+            intervention_bonus = 0.10 if shield_decision["intervened"] else 0.0
+            shield_pressure = (
+                0.55 * float(shield_decision.get("shield_risk_score", 0.0))
+                + 0.25 * belief_pressure
+                + intervention_bonus
+                + mode_bonus
+            )
+            shield_pressure_buf.append(float(np.clip(shield_pressure, 0.0, 1.0)))
+        else:
+            shield_pressure_buf.append(0.0)
 
         # 信念统计
         if len(current_belief) >= 3:
@@ -699,6 +724,8 @@ def collect_trajectory(
                 info=info_dict if isinstance(info_dict, dict) else {},
                 reward=float(reward),
                 done=bool(done),
+                belief=current_belief,
+                decision_type=str(shield_decision["decision_type"]) if shield_decision is not None else "allow",
             )
 
         # 记录 - 使用copy避免内存问题
@@ -795,6 +822,7 @@ def collect_trajectory(
         "next_obs": np.array(next_obs_buf, dtype=np.float32),
         "belief": np.array(belief_buf, dtype=np.float32),
         "next_belief": np.array(next_belief_buf, dtype=np.float32),
+        "shield_pressure": np.array(shield_pressure_buf, dtype=np.float32),
         "scene_id": np.full(len(obs_buf), int(scene_id), dtype=np.int64),
         "scene_cost_limit": np.full(
             len(obs_buf),
@@ -818,6 +846,7 @@ def collect_trajectory(
         "mean_belief_stability": np.mean(belief_stability_list) if belief_stability_list else 0.5,
         "mean_belief_volatility": np.mean(belief_volatility_list) if belief_volatility_list else 0.0,
         "pomdp_dense_bonus_mean": np.mean(dense_bonus_list) if dense_bonus_list else 0.0,
+        "shield_pressure_mean": np.mean(shield_pressure_buf) if shield_pressure_buf else 0.0,
     }
 
     shield_stats = {

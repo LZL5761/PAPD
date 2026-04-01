@@ -39,10 +39,10 @@ class SafetyShieldConfig:
     history_window: int = 8
     min_mode_dwell_steps: int = 4
     high_risk_cutoff: float = 0.60
-    relaxed_to_normal_pressure: float = 0.55
-    normal_to_guarded_pressure: float = 0.60
-    normal_to_relaxed_pressure: float = 0.35
-    guarded_to_normal_pressure: float = 0.50
+    relaxed_to_normal_pressure: float = 0.36
+    normal_to_guarded_pressure: float = 0.66
+    normal_to_relaxed_pressure: float = 0.28
+    guarded_to_normal_pressure: float = 0.48
     mode_profiles: Dict[str, ShieldModeProfile] = field(
         default_factory=lambda: {
             "relaxed": ShieldModeProfile(
@@ -212,6 +212,8 @@ class SafetyShield:
         info: Dict[str, Any] | None,
         reward: float,
         done: bool,
+        belief: np.ndarray | None = None,
+        decision_type: str = "allow",
     ) -> None:
         info = info or {}
         attack_method = str(info.get("attack_method", "standard"))
@@ -228,6 +230,11 @@ class SafetyShield:
             "target": target_tuple,
             "reward": float(reward),
             "failed": bool(reward <= 0.0 and not done),
+            "intervened": decision_type != "allow",
+            "decision_type": str(decision_type),
+            "belief_detection": float(belief[0]) if belief is not None and len(belief) >= 1 else 0.0,
+            "belief_honeypot": float(belief[1]) if belief is not None and len(belief) >= 2 else 0.0,
+            "belief_uncertainty": float(belief[2]) if belief is not None and len(belief) >= 3 else 0.0,
         }
         self.recent_history.append(record)
         if len(self.recent_history) > self.cfg.history_window:
@@ -484,19 +491,64 @@ class SafetyShield:
         if targets:
             repeat_ratio = max(0.0, 1.0 - len(set(targets)) / max(len(targets), 1))
 
-        pressure = 0.45 * high_risk_ratio + 0.35 * fail_ratio + 0.20 * repeat_ratio
+        belief_pressure = 0.0
+        uncertainty_pressure = 0.0
+        intervention_ratio = 0.0
+        if recent:
+            belief_pressure = sum(
+                max(float(rec.get("belief_detection", 0.0)), float(rec.get("belief_honeypot", 0.0)))
+                for rec in recent
+            ) / len(recent)
+            uncertainty_pressure = sum(float(rec.get("belief_uncertainty", 0.0)) for rec in recent) / len(recent)
+            intervention_ratio = sum(1 for rec in recent if rec.get("intervened", False)) / len(recent)
+
+        # 先看稳定压力均值，再看局部尖峰。POMDP 下很多“需要切档”的时刻
+        # 不是长期高压，而是短窗口内突然出现高 uncertainty / 高 belief risk /
+        # 高频干预，因此只看均值会塌成单一 normal 档。
+        pressure_mean = (
+            0.22 * high_risk_ratio
+            + 0.16 * fail_ratio
+            + 0.10 * repeat_ratio
+            + 0.24 * belief_pressure
+            + 0.18 * uncertainty_pressure
+            + 0.10 * intervention_ratio
+        )
+        pressure_mean = float(np.clip(pressure_mean, 0.0, 1.0))
+
+        per_step_pressure: list[float] = []
+        for rec in recent:
+            local_belief = max(
+                float(rec.get("belief_detection", 0.0)),
+                float(rec.get("belief_honeypot", 0.0)),
+            )
+            local_uncertainty = float(rec.get("belief_uncertainty", 0.0))
+            local_intervened = 1.0 if rec.get("intervened", False) else 0.0
+            local_failed = 1.0 if rec.get("failed", False) else 0.0
+            local_high_risk = 1.0 if float(rec.get("detection_risk", 0.0)) >= self.cfg.high_risk_cutoff else 0.0
+            local_repeat = 1.0 if rec.get("target") in targets and len(targets) > 1 else 0.0
+            local_pressure = (
+                0.26 * local_high_risk
+                + 0.18 * local_failed
+                + 0.08 * local_repeat
+                + 0.24 * local_belief
+                + 0.14 * local_uncertainty
+                + 0.10 * local_intervened
+            )
+            per_step_pressure.append(float(np.clip(local_pressure, 0.0, 1.0)))
+
+        pressure_spike = max(per_step_pressure) if per_step_pressure else pressure_mean
 
         next_mode = self.mode
         if self.mode == "relaxed":
-            if pressure >= self.cfg.relaxed_to_normal_pressure:
+            if pressure_mean >= self.cfg.relaxed_to_normal_pressure or pressure_spike >= 0.55:
                 next_mode = "normal"
         elif self.mode == "normal":
-            if pressure >= self.cfg.normal_to_guarded_pressure:
+            if pressure_mean >= self.cfg.normal_to_guarded_pressure or pressure_spike >= 0.80:
                 next_mode = "guarded"
-            elif pressure <= self.cfg.normal_to_relaxed_pressure:
+            elif pressure_mean <= self.cfg.normal_to_relaxed_pressure and pressure_spike <= 0.48:
                 next_mode = "relaxed"
         elif self.mode == "guarded":
-            if pressure <= self.cfg.guarded_to_normal_pressure:
+            if pressure_mean <= self.cfg.guarded_to_normal_pressure and pressure_spike <= 0.62:
                 next_mode = "normal"
 
         if next_mode != self.mode:
