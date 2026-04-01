@@ -14,13 +14,22 @@ Key idea:
 from __future__ import annotations
 
 from collections import deque
-from typing import Any, Deque, Dict, List
+from typing import Any, Callable, Deque, Dict, List
 
 import gymnasium as gym
 import nasim
 import numpy as np
 from nasim.envs.action import Exploit
 from nasim.envs.environment import NASimEnv
+
+from nasim_envs.pomdp_env import (
+    POMDP_MASK_VERSION,
+    _build_obs_space,
+    _generate_valid_pomdp_base_env,
+    _mask_partial_observation,
+    _pad_or_truncate_obs,
+    infer_pomdp_target_obs_dim,
+)
 
 
 class EnhancedExploit(Exploit):
@@ -72,12 +81,18 @@ class POMDPMultiPathNasimEnv(gym.Env):
         enable_multi_path: bool = True,
         history_window: int = 16,
         verbose: bool = False,
+        target_obs_dim: int | None = None,
+        pomdp_mask_version: str = POMDP_MASK_VERSION,
+        base_env_builder: Callable[[], NASimEnv] | None = None,
     ):
         super().__init__()
         self.base_env = base_env
         self.enable_multi_path = enable_multi_path
         self.history_window = history_window
         self.verbose = verbose
+        self.pomdp_mask_version = pomdp_mask_version
+        self.target_obs_dim = int(target_obs_dim or base_env.observation_space.shape[0])
+        self._base_env_builder = base_env_builder
 
         # 观测历史缓冲区 (POMDP 特性)
         self.obs_history: Deque[np.ndarray] = deque(maxlen=history_window)
@@ -92,7 +107,7 @@ class POMDPMultiPathNasimEnv(gym.Env):
         self.action_mapping = self._create_action_mapping()
 
         self.action_space = gym.spaces.Discrete(len(self.extended_actions))
-        self.observation_space = base_env.observation_space
+        self.observation_space = _build_obs_space(self.target_obs_dim)
         self._topology_info = self._extract_topology_info()
 
         # 步数计数
@@ -109,6 +124,10 @@ class POMDPMultiPathNasimEnv(gym.Env):
 
     def _zero_obs(self) -> np.ndarray:
         return np.zeros(self.observation_space.shape, dtype=np.float32)
+
+    def _mask_and_format_obs(self, obs: np.ndarray) -> np.ndarray:
+        masked = _mask_partial_observation(obs, self.base_env, self._topology_info)
+        return _pad_or_truncate_obs(masked, self.target_obs_dim)
 
     def _get_original_actions(self) -> List[Any]:
         actions: List[Any] = []
@@ -233,8 +252,24 @@ class POMDPMultiPathNasimEnv(gym.Env):
 
     def reset(self, **kwargs) -> tuple[np.ndarray, Dict[str, Any]]:
         """重置环境，清空历史缓冲区."""
-        obs, info = self.base_env.reset(**kwargs)
-        obs = np.asarray(obs, dtype=np.float32)
+        try:
+            obs, info = self.base_env.reset(**kwargs)
+        except ValueError:
+            if self._base_env_builder is None:
+                raise
+            try:
+                self.base_env.close()
+            except Exception:
+                pass
+            self.base_env = self._base_env_builder()
+            self.original_actions = self._get_original_actions()
+            self.extended_actions = (
+                self._create_extended_actions() if self.enable_multi_path else self.original_actions.copy()
+            )
+            self.action_mapping = self._create_action_mapping()
+            self.action_space = gym.spaces.Discrete(len(self.extended_actions))
+            obs, info = self.base_env.reset(**kwargs)
+        obs = self._mask_and_format_obs(obs)
 
         # 清空历史 (POMDP 特性)
         self.obs_history.clear()
@@ -250,6 +285,7 @@ class POMDPMultiPathNasimEnv(gym.Env):
         info.setdefault("topology", self._topology_info)
         info.setdefault("goal_hosts", self._topology_info.get("goal_hosts", set()))
         info.setdefault("goal_subnets", self._topology_info.get("goal_subnets", set()))
+        info.setdefault("pomdp_mask_version", self.pomdp_mask_version)
 
         self._step_count = 0
         return obs, info
@@ -292,7 +328,7 @@ class POMDPMultiPathNasimEnv(gym.Env):
             raise ValueError(f"Unexpected step result length: {len(result)}")
 
         done = bool(done_goal or done_step_limit)
-        obs = np.asarray(obs, dtype=np.float32)
+        obs = self._mask_and_format_obs(obs)
 
         # 更新历史缓冲区 (POMDP 特性)
         if len(self.obs_history) >= self.history_window:
@@ -318,6 +354,7 @@ class POMDPMultiPathNasimEnv(gym.Env):
 
         info.setdefault("goal_hosts", self._topology_info.get("goal_hosts", set()))
         info.setdefault("goal_subnets", self._topology_info.get("goal_subnets", set()))
+        info.setdefault("pomdp_mask_version", self.pomdp_mask_version)
 
         self._step_count += 1
         return obs, float(reward), done, info
@@ -438,6 +475,8 @@ def make_random_nasim_pomdp_multipath_env(
     history_window: int = 16,
     enable_multi_path: bool = True,
     verbose: bool = False,
+    target_obs_dim: int | None = None,
+    pomdp_mask_version: str = POMDP_MASK_VERSION,
     seed: int | None = None,
 ) -> POMDPMultiPathNasimEnv:
     """创建一个随机 POMDP Multi-path NASim 环境.
@@ -465,10 +504,11 @@ def make_random_nasim_pomdp_multipath_env(
     assert min_hosts >= 3 and max_hosts >= min_hosts
 
     if seed is None:
+        rng = random.Random(random.randint(0, 2**31 - 1))
         if num_hosts is not None:
             actual_hosts = num_hosts
         else:
-            actual_hosts = random.randint(min_hosts, max_hosts)
+            actual_hosts = rng.randint(min_hosts, max_hosts)
         scenario_seed = random.randint(0, 2**31 - 1)
     else:
         rng = random.Random(seed)
@@ -490,13 +530,10 @@ def make_random_nasim_pomdp_multipath_env(
 
     # POMDP 关键: fully_obs=False (通过参数传递，不放在 gen_params 中)
 
-    # 创建基础环境 - 使用 nasim.generate 而非直接调用 NASimEnv
-    base_env = nasim.generate(
+    # 创建基础环境 - 先 reset 验证，跳过 fully_obs=False 下内部观测维度异常的坏场景
+    base_env = _generate_valid_pomdp_base_env(
         num_hosts=actual_hosts,
         num_services=num_services,
-        fully_obs=False,  # POMDP 模式
-        flat_actions=True,
-        flat_obs=True,
         step_limit=step_limit,
         seed=scenario_seed,
         **gen_params,
@@ -506,12 +543,28 @@ def make_random_nasim_pomdp_multipath_env(
     if (2, 0) in base_env.scenario.sensitive_hosts:
         del base_env.scenario.sensitive_hosts[(2, 0)]
 
+    if target_obs_dim is None:
+        target_obs_dim = infer_pomdp_target_obs_dim(
+            max_hosts=max(max_hosts, actual_hosts),
+            num_services=num_services,
+            step_limit=step_limit,
+        )
+
     # 包装为 Multi-path POMDP 环境
     env = POMDPMultiPathNasimEnv(
         base_env=base_env,
         enable_multi_path=enable_multi_path,
         history_window=history_window,
         verbose=verbose,
+        target_obs_dim=target_obs_dim,
+        pomdp_mask_version=pomdp_mask_version,
+        base_env_builder=lambda: _generate_valid_pomdp_base_env(
+            num_hosts=actual_hosts,
+            num_services=num_services,
+            step_limit=step_limit,
+            seed=scenario_seed,
+            **dict(gen_params),
+        ),
     )
 
     return env

@@ -38,21 +38,23 @@ from algos.checkpoint_selection import (
 
 
 POMDP_EXPLORATION_NEW_HOST_BONUS = 0.3
-POMDP_EXPLORATION_FIRST_DISCOVER_BONUS = 0.25
-POMDP_EXPLORATION_INFO_GAIN_BONUS = 0.02
-POMDP_FIRST_DISCOVER_UNCERTAINTY_SCALE = 0.15
+POMDP_EXPLORATION_FIRST_DISCOVER_BONUS = 0.10
+POMDP_EXPLORATION_INFO_GAIN_BONUS = 0.00
+POMDP_FIRST_DISCOVER_UNCERTAINTY_SCALE = 0.05
 POMDP_INFO_GAIN_THRESHOLD = 0.6
-POMDP_DENSE_SHAPING_CLIP = 0.8
-POMDP_SPEED_BONUS_SCALE = 3.0
+POMDP_DENSE_SHAPING_CLIP = 0.4
+POMDP_SPEED_BONUS_SCALE = 1.5
 ENV_BASE_SEED = 12345
 MIXED_SCENES_PER_UPDATE = 4
 MIXED_SCENE_MAX_SEARCH_MULTIPLIER = 12
-TRAINING_PROTOCOL_VERSION = "mixed_scene_v2_pomdp"
+TRAINING_PROTOCOL_VERSION = "mixed_scene_v3_pomdp"
 SCENE_MIX_VERSION = "stratified_hard_mid_action_regime"
 CONSTRAINT_MODE = "per_scene_aggregate"
 COST_LIMIT_POLICY = "adaptive_per_scene_limit"
 SEED_POLICY = "ENV_BASE_SEED + per_iter_offset"
-POMDP_FIXED_NUM_HOSTS = 8
+POMDP_MIN_HOSTS = 6
+POMDP_MAX_HOSTS = 10
+POMDP_MASK_VERSION = "state_hidden_v1"
 
 
 def _build_shield_metadata(enabled: bool) -> Dict[str, Any]:
@@ -417,6 +419,7 @@ def collect_trajectory(
     belief_uncertainty_list = []
     belief_stability_list = []
     belief_volatility_list = []
+    dense_bonus_list: List[float] = []
     shield_decisions = 0
     shield_reranks = 0
     shield_replaces = 0
@@ -567,6 +570,8 @@ def collect_trajectory(
                 except ImportError:
                     pass
 
+        is_terminal_goal_step = bool(info_dict.get("done_by_goal", False) or ep_strict_success)
+
         # 新主机探索奖励 shaping (POMDP 增强版)
         if base_env is not None:
             state = getattr(base_env, "current_state", None)
@@ -587,16 +592,17 @@ def collect_trajectory(
                     if newly_reached:
                         dense_shaping_bonus += POMDP_EXPLORATION_NEW_HOST_BONUS * float(len(newly_reached))
                         # POMDP 特有：首次发现新主机额外奖励（基于信念不确定性动态调整）
-                        uncertainty = current_belief[2] if len(current_belief) >= 3 else None
-                        dense_shaping_bonus += _compute_first_discover_bonus(
-                            len(newly_reached),
-                            uncertainty,
-                        )
+                        if not is_terminal_goal_step:
+                            uncertainty = current_belief[2] if len(current_belief) >= 3 else None
+                            dense_shaping_bonus += _compute_first_discover_bonus(
+                                len(newly_reached),
+                                uncertainty,
+                            )
                 except Exception:
                     pass
 
         # POMDP-specific information-gain shaping kept as a weak auxiliary signal.
-        if len(current_belief) >= 3:
+        if len(current_belief) >= 3 and not is_terminal_goal_step:
             uncertainty = current_belief[2]
             dense_shaping_bonus += _compute_info_gain_bonus(uncertainty)
 
@@ -675,7 +681,9 @@ def collect_trajectory(
                         ep_depth_increase_count += 1
 
         # 获取观测历史供信念估计使用
-        reward = base_reward + _clip_dense_shaping_bonus(dense_shaping_bonus)
+        clipped_dense_bonus = _clip_dense_shaping_bonus(dense_shaping_bonus)
+        dense_bonus_list.append(float(clipped_dense_bonus))
+        reward = base_reward + clipped_dense_bonus
         obs_history = None
         if hasattr(env, "get_obs_history"):
             try:
@@ -809,6 +817,7 @@ def collect_trajectory(
         "mean_belief_uncertainty": np.mean(belief_uncertainty_list) if belief_uncertainty_list else 0.0,
         "mean_belief_stability": np.mean(belief_stability_list) if belief_stability_list else 0.5,
         "mean_belief_volatility": np.mean(belief_volatility_list) if belief_volatility_list else 0.0,
+        "pomdp_dense_bonus_mean": np.mean(dense_bonus_list) if dense_bonus_list else 0.0,
     }
 
     shield_stats = {
@@ -970,7 +979,7 @@ def train_nasim_pomdp() -> None:
     should_write_csv_header = _should_write_csv_header(csv_path)
     csv_file = open(csv_path, "a", encoding="utf-8")
     if should_write_csv_header:
-        csv_file.write("iter,reward,cost,J_cost,J_reward,lambda,eta_actor,steps,success_rate,belief_detection,belief_honeypot,belief_uncertainty,belief_stability,belief_volatility,direct_ratio,stealth_ratio,multistep_ratio\n")
+        csv_file.write("iter,reward,cost,J_cost,J_reward,lambda,eta_actor,steps,success_rate,belief_detection,belief_honeypot,belief_uncertainty,belief_stability,belief_volatility,pomdp_dense_bonus_mean,direct_ratio,stealth_ratio,multistep_ratio\n")
 
     # Agent初始化标志（首次迭代时创建）
     agent = None
@@ -980,10 +989,10 @@ def train_nasim_pomdp() -> None:
 
     # POMDP版本：固定num_hosts以确保obs_dim一致（每次迭代重建环境时）
     # MDP版本使用min_hosts~max_hosts随机，但POMDP的obs_dim会随num_hosts变化
-    fixed_num_hosts = 8  # 固定主机数以确保obs_dim稳定
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
     print(f"[POMDP] 使用设备: {device}")
+    belief_source = "tracker_distill" if use_neural_belief else "tracker_only"
 
     run_pomdp_mixed_training(
         collect_trajectory_fn=collect_trajectory,
@@ -995,7 +1004,8 @@ def train_nasim_pomdp() -> None:
         use_neural_belief=use_neural_belief,
         enable_multipath=enable_multipath,
         device=device,
-        num_hosts=fixed_num_hosts,
+        min_hosts=POMDP_MIN_HOSTS,
+        max_hosts=POMDP_MAX_HOSTS,
         num_services=3,
         step_limit=200,
         steps_per_iter=steps_per_iter,
@@ -1012,6 +1022,8 @@ def train_nasim_pomdp() -> None:
         seed_policy=SEED_POLICY,
         get_base_env=get_base_env,
         shield_enabled=shield_enabled,
+        pomdp_mask_version=POMDP_MASK_VERSION,
+        belief_source=belief_source,
     )
     return
 

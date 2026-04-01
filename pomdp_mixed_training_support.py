@@ -7,7 +7,11 @@ import random
 import numpy as np
 import torch
 
-from nasim_envs.pomdp_env import make_random_nasim_pomdp_env
+from nasim_envs.pomdp_env import (
+    POMDP_MASK_VERSION,
+    infer_pomdp_target_obs_dim,
+    make_random_nasim_pomdp_env,
+)
 from nasim_envs.pomdp_goal_logic import (
     apply_special_final_goal_host_selection,
     derive_mdp_final_goal_targets,
@@ -74,27 +78,36 @@ def _merge_trajectories(trajs: List[Dict[str, np.ndarray]]) -> Dict[str, np.ndar
 
 def _prepare_training_scene(
     *,
-    num_hosts: int,
+    min_hosts: int,
+    max_hosts: int,
     num_services: int,
     step_limit: int,
     seed: int,
     enable_multipath: bool,
     use_constraint: bool,
     get_base_env: Callable[[Any], Any],
+    target_obs_dim: int,
+    pomdp_mask_version: str,
 ) -> Dict[str, Any]:
     if enable_multipath:
         env = make_random_nasim_pomdp_multipath_env(
-            num_hosts=num_hosts,
+            min_hosts=min_hosts,
+            max_hosts=max_hosts,
             num_services=num_services,
             step_limit=step_limit,
             seed=seed,
+            target_obs_dim=target_obs_dim,
+            pomdp_mask_version=pomdp_mask_version,
         )
     else:
         env = make_random_nasim_pomdp_env(
-            num_hosts=num_hosts,
+            min_hosts=min_hosts,
+            max_hosts=max_hosts,
             num_services=num_services,
             step_limit=step_limit,
             seed=seed,
+            target_obs_dim=target_obs_dim,
+            pomdp_mask_version=pomdp_mask_version,
         )
 
     obs0, info0 = env.reset()
@@ -169,7 +182,7 @@ def _prepare_training_scene(
         "obs_dim": int(obs0.size),
         "n_actions": int(env.action_space.n),
         "num_subnets": int(topo.get("num_subnets", 0) or 0),
-        "num_hosts": int(topo.get("num_hosts", num_hosts) or num_hosts),
+        "num_hosts": int(topo.get("num_hosts", max_hosts) or max_hosts),
         "subnet_hosts": topo.get("subnet_hosts", {}),
         "goal_hosts": goal_hosts,
         "goal_subnets": goal_subnets,
@@ -180,6 +193,7 @@ def _prepare_training_scene(
         "start_hosts_init": start_hosts_init,
         "scenario_brief": scenario_brief,
         "adaptive_limit": adaptive_limit,
+        "pomdp_mask_version": info0.get("pomdp_mask_version", pomdp_mask_version),
     }
 
 
@@ -194,13 +208,16 @@ def _build_stratified_scene_batch(
     *,
     scene_count: int,
     env_seed_base: int,
-    num_hosts: int,
+    min_hosts: int,
+    max_hosts: int,
     num_services: int,
     step_limit: int,
     enable_multipath: bool,
     use_constraint: bool,
     get_base_env: Callable[[Any], Any],
     max_search_multiplier: int,
+    target_obs_dim: int,
+    pomdp_mask_version: str,
 ) -> List[Dict[str, Any]]:
     target_buckets: List[Tuple[str, str]] = [
         ("hard", "low"),
@@ -215,13 +232,16 @@ def _build_stratified_scene_batch(
 
     for offset in range(max_search):
         scene = _prepare_training_scene(
-            num_hosts=num_hosts,
+            min_hosts=min_hosts,
+            max_hosts=max_hosts,
             num_services=num_services,
             step_limit=step_limit,
             seed=env_seed_base + offset,
             enable_multipath=enable_multipath,
             use_constraint=use_constraint,
             get_base_env=get_base_env,
+            target_obs_dim=target_obs_dim,
+            pomdp_mask_version=pomdp_mask_version,
         )
         bucket = _classify_scene_bucket(scene)
         scene["mix_bucket"] = bucket
@@ -242,13 +262,16 @@ def _build_stratified_scene_batch(
     while len(selected) < scene_count:
         offset = max_search + len(selected)
         scene = _prepare_training_scene(
-            num_hosts=num_hosts,
+            min_hosts=min_hosts,
+            max_hosts=max_hosts,
             num_services=num_services,
             step_limit=step_limit,
             seed=env_seed_base + offset,
             enable_multipath=enable_multipath,
             use_constraint=use_constraint,
             get_base_env=get_base_env,
+            target_obs_dim=target_obs_dim,
+            pomdp_mask_version=pomdp_mask_version,
         )
         scene["mix_bucket"] = _classify_scene_bucket(scene)
         selected.append(scene)
@@ -276,6 +299,7 @@ def _append_train_row(csv_path: str, row: Dict[str, Any]) -> None:
         "shield_replace_rate",
         "shield_policy_risk",
         "shield_exec_risk",
+        "pomdp_dense_bonus_mean",
         "shield_mode_relaxed_rate",
         "shield_mode_normal_rate",
         "shield_mode_guarded_rate",
@@ -300,7 +324,8 @@ def run_pomdp_mixed_training(
     use_neural_belief: bool,
     enable_multipath: bool,
     device: str,
-    num_hosts: int,
+    min_hosts: int,
+    max_hosts: int,
     num_services: int,
     step_limit: int,
     steps_per_iter: int,
@@ -317,7 +342,14 @@ def run_pomdp_mixed_training(
     seed_policy: str,
     get_base_env: Callable[[Any], Any],
     shield_enabled: bool,
+    pomdp_mask_version: str,
+    belief_source: str,
 ) -> None:
+    target_obs_dim = infer_pomdp_target_obs_dim(
+        max_hosts=max_hosts,
+        num_services=num_services,
+        step_limit=step_limit,
+    )
     protocol_meta = {
         "training_protocol_version": training_protocol_version,
         "scene_mix_version": scene_mix_version,
@@ -333,6 +365,8 @@ def run_pomdp_mixed_training(
         "shield_modes": "relaxed,normal,guarded" if shield_enabled else "",
         "shield_uses_belief": bool(shield_enabled),
         "shield_reorder_only": False,
+        "pomdp_mask_version": pomdp_mask_version,
+        "belief_source": belief_source,
     }
 
     agent: POMDPAgent | POMDPPPOLagrangianAgent | None = None
@@ -347,13 +381,16 @@ def run_pomdp_mixed_training(
         scenes = _build_stratified_scene_batch(
             scene_count=scene_count,
             env_seed_base=env_seed_base,
-            num_hosts=num_hosts,
+            min_hosts=min_hosts,
+            max_hosts=max_hosts,
             num_services=num_services,
             step_limit=step_limit,
             enable_multipath=enable_multipath,
             use_constraint=use_constraint,
             get_base_env=get_base_env,
             max_search_multiplier=max_search_multiplier,
+            target_obs_dim=target_obs_dim,
+            pomdp_mask_version=pomdp_mask_version,
         )
         primary_scene = scenes[0]
         obs_dim = int(primary_scene["obs_dim"])
@@ -433,6 +470,12 @@ def run_pomdp_mixed_training(
             )
             print(f"[NASim-{algo_name}] 终点主机: 最终目标敏感主机={sorted(primary_scene['final_goal_hosts'])}")
             print(f"[NASim-{algo_name}] 初始主机: 起步主机={primary_scene['start_hosts_init']}")
+
+        if it == 1:
+            print(
+                f"[NASim-{algo_name}] POMDP mask={primary_scene.get('pomdp_mask_version', pomdp_mask_version)}, "
+                f"belief_source={belief_source}, target_obs_dim={target_obs_dim}"
+            )
 
         scene_goal_briefs = [
             ",".join(f"{s}-{h}" for (s, h) in sorted(scene["final_goal_hosts"])) or "-"
@@ -547,6 +590,11 @@ def run_pomdp_mixed_training(
                 f"guarded={shield_stats.get('shield_mode_guarded_rate', 0.0):.2f}, "
                 f"switches={shield_stats.get('shield_mode_switches', 0.0):.1f}"
             )
+        print(
+            f"    [POMDP] dense_bonus={float(update_stats.get('pomdp_dense_bonus_mean', 0.0)):.3f}, "
+            f"mask={primary_scene.get('pomdp_mask_version', pomdp_mask_version)}"
+        )
+
         example_ep = next((ep for ep in ep_stats if ep.get("strict_success")), None)
         if example_ep is not None:
             path_events = example_ep.get("path_events", [])
@@ -578,6 +626,7 @@ def run_pomdp_mixed_training(
                 "shield_replace_rate": round(shield_stats["replace_rate"], 6),
                 "shield_policy_risk": round(shield_stats["avg_policy_action_risk"], 6),
                 "shield_exec_risk": round(shield_stats["avg_executed_action_risk"], 6),
+                "pomdp_dense_bonus_mean": round(float(update_stats.get("pomdp_dense_bonus_mean", 0.0)), 6),
                 "shield_mode_relaxed_rate": round(shield_stats["shield_mode_relaxed_rate"], 6),
                 "shield_mode_normal_rate": round(shield_stats["shield_mode_normal_rate"], 6),
                 "shield_mode_guarded_rate": round(shield_stats["shield_mode_guarded_rate"], 6),

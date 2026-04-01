@@ -210,6 +210,8 @@ def _extract_fairness_info(ckpt_path: str) -> Dict[str, Any]:
         "shield_stage": ckpt.get("shield_stage", "unknown"),
         "shield_modes": ckpt.get("shield_modes", ""),
         "shield_uses_belief": ckpt.get("shield_uses_belief", False),
+        "pomdp_mask_version": ckpt.get("pomdp_mask_version", "unknown"),
+        "belief_source": ckpt.get("belief_source", "tracker_only"),
     }
 
 
@@ -257,7 +259,9 @@ def print_fairness_summary(algo_keys: List[str], algo_data: Dict[str, Dict[str, 
             f"steps_per_iter={row['steps_per_iter']}, protocol={row['training_protocol_version']}, "
             f"scene_mix={row['scene_mix_version']}, constraint={row['constraint_mode']}, "
             f"shield={row['shield_mode']}, shield_stage={row['shield_stage']}, mode_set={row['shield_modes']}, "
-            f"use_belief={row['use_belief']}, history={row['history_window']}, cost_limit={row['cost_limit']}"
+            f"use_belief={row['use_belief']}, history={row['history_window']}, "
+            f"pomdp_mask_version={row['pomdp_mask_version']}, belief_source={row['belief_source']}, "
+            f"cost_limit={row['cost_limit']}"
         )
 
         for field in compare_fields:
