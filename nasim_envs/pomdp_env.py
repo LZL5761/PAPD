@@ -24,7 +24,7 @@ import nasim
 from nasim.envs.environment import NASimEnv
 
 
-POMDP_MASK_VERSION = "state_hidden_v1"
+POMDP_MASK_VERSION = "state_hidden_v3"
 POMDP_STATE_HIDDEN_SUMMARY_DIM = 4
 
 
@@ -114,6 +114,7 @@ def _mask_partial_observation(
     obs: np.ndarray,
     base_env: NASimEnv,
     topology_info: Dict[str, Any],
+    pomdp_mask_version: str = POMDP_MASK_VERSION,
 ) -> np.ndarray:
     """Hide defense-side truth while preserving a stable flat observation size."""
     obs = np.asarray(obs, dtype=np.float32).reshape(-1)
@@ -134,9 +135,18 @@ def _mask_partial_observation(
     raw_matrix = obs.reshape(rows, feat_dim)
     masked = np.zeros_like(raw_matrix, dtype=np.float32)
 
-    prefix_dim = min(8, feat_dim)
+    mask_version = str(pomdp_mask_version or POMDP_MASK_VERSION)
+    if mask_version == "state_hidden_v3":
+        prefix_dim = min(2, feat_dim)
+        host_summary_fields = 1
+        global_summary_fields = 1
+    else:
+        prefix_dim = min(8, feat_dim)
+        host_summary_fields = min(POMDP_STATE_HIDDEN_SUMMARY_DIM, max(0, feat_dim - prefix_dim))
+        global_summary_fields = min(POMDP_STATE_HIDDEN_SUMMARY_DIM, feat_dim)
+
     summary_start = prefix_dim
-    summary_dim = min(POMDP_STATE_HIDDEN_SUMMARY_DIM, max(0, feat_dim - summary_start))
+    summary_dim = min(host_summary_fields, max(0, feat_dim - summary_start))
 
     discovered_count = 0.0
     reachable_count = 0.0
@@ -167,24 +177,60 @@ def _mask_partial_observation(
             masked[row_idx, :prefix_dim] = source_row[:prefix_dim]
         if summary_dim >= 1:
             masked[row_idx, summary_start] = discovered
-        if summary_dim >= 2:
-            masked[row_idx, summary_start + 1] = reachable
-        if summary_dim >= 3:
-            masked[row_idx, summary_start + 2] = compromised
-        if summary_dim >= 4:
-            masked[row_idx, summary_start + 3] = root_access
+        if mask_version != "state_hidden_v3":
+            if summary_dim >= 2:
+                masked[row_idx, summary_start + 1] = reachable
+            if summary_dim >= 3:
+                masked[row_idx, summary_start + 2] = compromised
+            if summary_dim >= 4:
+                masked[row_idx, summary_start + 3] = root_access
 
     if rows > host_count:
         denom = float(max(1, host_count))
         masked[-1, 0] = discovered_count / denom
-        if feat_dim > 1:
-            masked[-1, 1] = reachable_count / denom
-        if feat_dim > 2:
-            masked[-1, 2] = compromised_count / denom
-        if feat_dim > 3:
-            masked[-1, 3] = root_count / denom
+        if mask_version != "state_hidden_v3":
+            if global_summary_fields >= 2 and feat_dim > 1:
+                masked[-1, 1] = reachable_count / denom
+            if global_summary_fields >= 3 and feat_dim > 2:
+                masked[-1, 2] = compromised_count / denom
+            if global_summary_fields >= 4 and feat_dim > 3:
+                masked[-1, 3] = root_count / denom
 
     return masked.reshape(-1).astype(np.float32, copy=False)
+
+
+def _safe_get_flat_action_mask(base_env: NASimEnv) -> np.ndarray:
+    """Best-effort flat action mask that mirrors NASim's intended behavior.
+
+    Upstream NASim's `get_action_mask()` currently dereferences
+    `network.host_discovered(...)`, which does not exist on the network object in
+    this environment build. We recover the intended semantics from current state:
+    an action is valid when its target host has been discovered.
+    """
+    try:
+        return base_env.get_action_mask().astype(np.int64)
+    except Exception:
+        pass
+
+    action_space = getattr(base_env, "action_space", None)
+    current_state = getattr(base_env, "current_state", None)
+    if action_space is None or current_state is None or not hasattr(action_space, "get_action"):
+        return np.ones(int(getattr(action_space, "n", 1)), dtype=np.int64)
+
+    n_actions = int(getattr(action_space, "n", 0))
+    mask = np.zeros(n_actions, dtype=np.int64)
+    for a_idx in range(n_actions):
+        try:
+            action = action_space.get_action(a_idx)
+            target = getattr(action, "target", None)
+            if target is None:
+                mask[a_idx] = 1
+                continue
+            if bool(current_state.host_discovered(target)):
+                mask[a_idx] = 1
+        except Exception:
+            mask[a_idx] = 1
+    return mask
 
 
 @lru_cache(maxsize=8)
@@ -272,7 +318,12 @@ class POMDPNasimEnv(gym.Env):
         return np.zeros(self.observation_space.shape, dtype=np.float32)
 
     def _mask_and_format_obs(self, obs: np.ndarray) -> np.ndarray:
-        masked = _mask_partial_observation(obs, self.base_env, self._topology_info)
+        masked = _mask_partial_observation(
+            obs,
+            self.base_env,
+            self._topology_info,
+            pomdp_mask_version=self.pomdp_mask_version,
+        )
         return _pad_or_truncate_obs(masked, self.target_obs_dim)
 
     def reset(
@@ -412,15 +463,16 @@ class POMDPNasimEnv(gym.Env):
 
     def get_action_mask(self) -> np.ndarray:
         """返回动作掩码."""
-        try:
-            mask = self.base_env.get_action_mask().astype(bool)
-        except Exception:
-            mask = np.ones(self.action_space.n, dtype=bool)
-        return mask.astype(np.int64)
+        mask = _safe_get_flat_action_mask(self.base_env)
+        if len(mask) != self.action_space.n:
+            fixed = np.ones(self.action_space.n, dtype=np.int64)
+            fixed[: min(len(mask), self.action_space.n)] = mask[: min(len(mask), self.action_space.n)]
+            return fixed
+        return mask.astype(np.int64, copy=False)
 
 
 def make_random_nasim_pomdp_env(
-    min_hosts: int = 6,
+    min_hosts: int = 8,
     max_hosts: int = 10,
     num_hosts: int | None = None,  # 新增：固定主机数参数
     num_services: int = 3,

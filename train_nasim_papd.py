@@ -22,7 +22,7 @@ import numpy as np
 import torch
 
 from nasim.envs.utils import AccessLevel
-from nasim_envs.mdp_env import make_random_nasim_env
+from nasim_envs.mdp_env import make_random_nasim_env, infer_mdp_target_obs_dim
 from algos.checkpoint_selection import (
     build_risk_proxy,
     risk_success_floor,
@@ -77,6 +77,20 @@ def _build_checkpoint(
     if best_kind is not None:
         ckpt["best_kind"] = best_kind
     return ckpt
+
+
+def _format_eta_relation(agent: Any, eta_actor: float) -> str:
+    cfg = getattr(agent, "cfg", None)
+    if cfg is None:
+        return f"η={eta_actor:.6f}"
+
+    if getattr(cfg, "use_constraint", True) and getattr(cfg, "use_invlin", False):
+        return f"η={eta_actor:.6f}(invlin)"
+
+    if getattr(cfg, "use_constraint", True) and getattr(cfg, "use_invqua", False):
+        return f"η={eta_actor:.6f}(invqua)"
+
+    return f"η={eta_actor:.6f}(fixed)"
 
 
 # 若希望在 PPO 与 PAPD 两次训练 run 之间实现按迭代号对齐的严格比较，
@@ -162,6 +176,7 @@ def collect_trajectory(
     shield_risk_sum = 0.0
     shield_policy_risk_sum = 0.0
     shield_executed_risk_sum = 0.0
+    shield_pressure_buf: List[float] = []
 
     # 仅对本 episode 记录"首次变为 reachable 的 host"，用于探索奖励
     ep_seen_reachable_hosts: set[Tuple[int, int]] = set()
@@ -257,6 +272,18 @@ def collect_trajectory(
             shield_risk_sum += float(shield_info.get("shield_risk_score", 0.0))
             shield_policy_risk_sum += float(shield_info.get("original_risk", 0.0))
             shield_executed_risk_sum += float(shield_info.get("executed_risk", 0.0))
+            mode_bonus = {
+                "relaxed": 0.00,
+                "normal": 0.11,
+                "guarded": 0.25,
+            }.get(str(shield_info.get("mode", "normal")), 0.11)
+            intervention_bonus = 0.13 if shield_info.get("intervened", False) else 0.0
+            shield_pressure = (
+                0.62 * float(shield_info.get("shield_risk_score", 0.0))
+                + intervention_bonus
+                + mode_bonus
+            )
+            shield_pressure_buf.append(float(np.clip(shield_pressure, 0.0, 1.0)))
             if shield_info.get("intervened", False):
                 shield_interventions += 1
             if shield_info.get("decision_type") == "rerank":
@@ -575,6 +602,8 @@ def collect_trajectory(
         "done": np.asarray(done_buf, dtype=np.float32),
         "next_obs": np.asarray(next_obs_buf, dtype=np.float32),
     }
+    if shield_pressure_buf:
+        traj["shield_pressure"] = np.asarray(shield_pressure_buf, dtype=np.float32)
     if record_action_masks:
         traj["action_mask"] = np.asarray(action_mask_buf, dtype=bool)
         traj["next_action_mask"] = np.asarray(next_action_mask_buf, dtype=bool)
@@ -651,6 +680,7 @@ def _prepare_training_scene(
     seed: int,
     enable_multipath: bool,
     use_constraint: bool,
+    target_obs_dim: int | None = None,
 ) -> Dict[str, Any]:
     base_env = make_random_nasim_env(
         min_hosts=min_hosts,
@@ -658,6 +688,7 @@ def _prepare_training_scene(
         num_services=num_services,
         step_limit=step_limit,
         seed=seed,
+        target_obs_dim=target_obs_dim,
     )
 
     if enable_multipath:
@@ -780,6 +811,7 @@ def _build_stratified_scene_batch(
     step_limit: int,
     enable_multipath: bool,
     use_constraint: bool,
+    target_obs_dim: int | None = None,
 ) -> List[Dict[str, Any]]:
     """Build a more stable mixed-scene batch by balancing coarse scene buckets."""
     target_buckets: List[Tuple[str, str]] = [
@@ -802,6 +834,7 @@ def _build_stratified_scene_batch(
             seed=env_seed_base + offset,
             enable_multipath=enable_multipath,
             use_constraint=use_constraint,
+            target_obs_dim=target_obs_dim,
         )
         bucket = _classify_scene_bucket(scene)
         scene["mix_bucket"] = bucket
@@ -831,6 +864,7 @@ def _build_stratified_scene_batch(
             seed=env_seed_base + offset,
             enable_multipath=enable_multipath,
             use_constraint=use_constraint,
+            target_obs_dim=target_obs_dim,
         )
         scene["mix_bucket"] = _classify_scene_bucket(scene)
         selected.append(scene)
@@ -915,6 +949,7 @@ def _run_mixed_scene_training(
     ckpt_interval: int,
     ckpt_dir: str,
     log_path: str,
+    target_obs_dim: int | None = None,
 ) -> None:
     agent: PAPDAgent | PPOLagrangianAgent | None = None
     printed_model_info = False
@@ -922,7 +957,12 @@ def _run_mixed_scene_training(
         **_build_protocol_metadata(steps_per_iter=steps_per_iter),
         **_build_shield_metadata(shield_enabled),
     }
-    shield_cfg = SafetyShieldConfig()
+    shield_cfg = SafetyShieldConfig(
+        relaxed_to_normal_pressure=0.30,
+        normal_to_guarded_pressure=0.58,
+        normal_to_relaxed_pressure=0.22,
+        guarded_to_normal_pressure=0.42,
+    )
 
     for it in range(1, total_iters + 1):
         scene_count = MIXED_SCENES_PER_UPDATE
@@ -936,6 +976,7 @@ def _run_mixed_scene_training(
             step_limit=step_limit,
             enable_multipath=enable_multipath,
             use_constraint=use_constraint,
+            target_obs_dim=target_obs_dim,
         )
 
         primary_scene = scenes[0]
@@ -1069,12 +1110,13 @@ def _run_mixed_scene_training(
         mean_cost = float(traj.get("cost_raw", traj["cost"]).mean()) if traj["cost"].size > 0 else 0.0
         steps = traj["obs"].shape[0]
         eta_actor = stats.get("eta_actor", 0.0)
+        eta_relation = _format_eta_relation(agent, eta_actor)
         iter_tag = f"{it:3d}"
 
         print(
             f"[NASim-{algo_name}] 迭代={iter_tag} | {scenario_brief} | 采样步数={steps:4d} | "
             f"平均奖励={mean_rew:6.3f} | 平均检测cost(raw)={mean_cost:4.3f} | "
-            f"λ={stats['lambda']:.3f} | η={eta_actor:.4f} | "
+            f"λ={stats['lambda']:.3f} | {eta_relation} | "
             f"{'Jc(scene-agg)' if use_constraint else 'Jc'}={stats['J_cost']:.2f} | "
             f"Jr={stats['J_reward']:.2f} | limit={stats.get('cost_limit', 'N/A')}"
             + (
@@ -1084,6 +1126,11 @@ def _run_mixed_scene_training(
             )
         )
 
+        if shield_enabled:
+            print(
+                f"    [弱耦合] shield_pressure={stats.get('shield_pressure_mean', 0.0):.3f}, "
+                f"aux_gap={stats.get('shield_aux_gap', 0.0):.3f}"
+            )
         if mask_stats:
             print(
                 f"    [动作掩码] 采样步数={int(mask_stats['mask_steps'])}, "
@@ -1277,13 +1324,17 @@ def train_nasim_papd() -> None:
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
 
-    # 为了保持网络结构固定，使用固定的 host / service 规模做场景随机化
-    # 注意：若 host 数变化，obs_dim 会变，网络就无法复用，所以这里固定 host 数
-    fixed_hosts = 8
-    min_hosts = fixed_hosts
-    max_hosts = fixed_hosts
+    # 统一 MDP / POMDP 的主机规模范围为 8~10。
+    # MDP 侧通过固定 target_obs_dim 兼容不同 host 数场景。
+    min_hosts = 8
+    max_hosts = 10
     num_services = 3
     step_limit = 200
+    target_obs_dim = infer_mdp_target_obs_dim(
+        max_hosts=max_hosts,
+        num_services=num_services,
+        step_limit=step_limit,
+    )
 
     agent: PAPDAgent | None = None
     printed_model_info = False
@@ -1345,6 +1396,7 @@ def train_nasim_papd() -> None:
         ckpt_interval=ckpt_interval,
         ckpt_dir=ckpt_dir,
         log_path=log_path,
+        target_obs_dim=target_obs_dim,
     )
     return
 
@@ -1554,8 +1606,9 @@ def train_nasim_papd() -> None:
         for run_idx in range(1, repeat_runs + 1):
             # 在当前随机场景上收集轨迹并训练
             assert agent is not None
+            shield = SafetyShield(shield_cfg) if shield_enabled else None
             traj, ep_stats, mask_stats, _shield_stats = collect_trajectory(
-                env, agent, steps_per_iter, final_goal_subnets
+                env, agent, steps_per_iter, final_goal_subnets, shield=shield
             )
 
             stats = agent.update(traj)
@@ -1566,6 +1619,7 @@ def train_nasim_papd() -> None:
             # 日志: 迭代级别（简洁 + 场景精简摘要）
             steps = traj["obs"].shape[0]
             eta_actor = stats.get("eta_actor", 0.0)
+            eta_relation = _format_eta_relation(agent, eta_actor)
 
             # 若为远端目标子网, 在迭代号后追加 run 索引以区分同一场景下的多次运行
             if repeat_runs > 1:
@@ -1576,10 +1630,15 @@ def train_nasim_papd() -> None:
             print(
                 f"[NASim-{algo_name}] 迭代={iter_tag} | {scenario_brief} | 采样步数={steps:4d} | "
                 f"平均奖励={mean_rew:6.3f} | 平均检测cost={mean_cost:4.3f} | "
-                f"λ={stats['lambda']:.3f} | η={eta_actor:.4f} | Jc={stats['J_cost']:.2f} | Jr={stats['J_reward']:.2f} | limit={stats.get('cost_limit', 'N/A')}"
+                f"λ={stats['lambda']:.3f} | {eta_relation} | Jc={stats['J_cost']:.2f} | Jr={stats['J_reward']:.2f} | limit={stats.get('cost_limit', 'N/A')}"
             )
 
             # 动作掩码统计: 观察每步平均有多少动作可用, 掩掉了多少
+            if shield_enabled:
+                print(
+                    f"    [弱耦合] shield_pressure={stats.get('shield_pressure_mean', 0.0):.3f}, "
+                    f"aux_gap={stats.get('shield_aux_gap', 0.0):.3f}"
+                )
             if mask_stats:
                 print(
                     f"    [动作掩码] 采样步数={int(mask_stats['mask_steps'])}, "
@@ -1752,6 +1811,8 @@ def train_nasim_papd() -> None:
                 ckpt_filename = f"ppol_iter_{it:05d}.pt"
             elif algo_name == "PPO":
                 ckpt_filename = f"ppo_iter_{it:05d}.pt"
+            elif algo_name == "PAPD+Shield":
+                ckpt_filename = f"papd_shield_iter_{it:05d}.pt"
             else:
                 ckpt_filename = f"papd_iter_{it:05d}.pt"
             ckpt_path = os.path.join(ckpt_dir, ckpt_filename)

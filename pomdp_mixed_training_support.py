@@ -76,6 +76,17 @@ def _merge_trajectories(trajs: List[Dict[str, np.ndarray]]) -> Dict[str, np.ndar
     return merged
 
 
+def _format_eta_relation(agent: Any, eta_actor: float) -> str:
+    cfg = getattr(agent, "cfg", None)
+    if cfg is None:
+        return f"η={eta_actor:.6f}"
+    if getattr(cfg, "use_constraint", True) and getattr(cfg, "use_invlin", False):
+        return f"η={eta_actor:.6f}(invlin)"
+    if getattr(cfg, "use_constraint", True) and getattr(cfg, "use_invqua", False):
+        return f"η={eta_actor:.6f}(invqua)"
+    return f"η={eta_actor:.6f}(fixed)"
+
+
 def _prepare_training_scene(
     *,
     min_hosts: int,
@@ -181,6 +192,7 @@ def _prepare_training_scene(
         "obs0": obs0,
         "obs_dim": int(obs0.size),
         "n_actions": int(env.action_space.n),
+        "original_actions": int(len(env.original_actions)) if hasattr(env, "original_actions") else int(env.action_space.n),
         "num_subnets": int(topo.get("num_subnets", 0) or 0),
         "num_hosts": int(topo.get("num_hosts", max_hosts) or max_hosts),
         "subnet_hosts": topo.get("subnet_hosts", {}),
@@ -453,9 +465,10 @@ def run_pomdp_mixed_training(
                 agent = POMDPAgent(cfg)
 
         if not printed_model_info:
+            original_actions = int(primary_scene.get("original_actions", n_actions) or n_actions)
             print(
                 f"[NASim-{algo_name}] 观测维度={obs_dim}, 动作数={n_actions} "
-                f"(原始={n_actions}, 扩展比例={n_actions / max(1, n_actions):.2f}x)"
+                f"(原始={original_actions}, 扩展比例={n_actions / max(1, original_actions):.2f}x)"
             )
             printed_model_info = True
 
@@ -562,12 +575,13 @@ def run_pomdp_mixed_training(
         }
 
         lambda_value = float(update_stats.get("lambda", 0.0))
-        eta_value = float(update_stats.get("eta", 0.0))
+        eta_value = float(update_stats.get("eta_actor", update_stats.get("eta", 0.0)))
+        eta_relation = _format_eta_relation(agent, eta_value)
         shield_suffix = f" | shield={shield_stats['intervention_rate']:.2f}" if shield_enabled else ""
         print(
             f"[NASim-{algo_name}] 迭代={it:3d} | 混合场景={scene_count}, 动作=[{' | '.join(action_mix_briefs)}], "
             f"终点候选=[{' | '.join(scene_goal_briefs)}] | 采样步数={steps_per_iter} | 平均奖励={mean_reward:.3f} | "
-            f"平均检测cost(raw)={mean_cost:.3f} | λ={lambda_value:.3f} | η={eta_value:.4f} | "
+            f"平均检测cost(raw)={mean_cost:.3f} | λ={lambda_value:.3f} | {eta_relation} | "
             f"Jc(scene-agg)={scene_agg_cost:.2f} | Jr={float(update_stats.get('Jr', mean_reward)):.2f} | limit={scene_limit_mean}"
             f"{shield_suffix}"
         )

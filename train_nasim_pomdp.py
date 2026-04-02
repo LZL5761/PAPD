@@ -52,9 +52,9 @@ SCENE_MIX_VERSION = "stratified_hard_mid_action_regime"
 CONSTRAINT_MODE = "per_scene_aggregate"
 COST_LIMIT_POLICY = "adaptive_per_scene_limit"
 SEED_POLICY = "ENV_BASE_SEED + per_iter_offset"
-POMDP_MIN_HOSTS = 6
+POMDP_MIN_HOSTS = 8
 POMDP_MAX_HOSTS = 10
-POMDP_MASK_VERSION = "state_hidden_v1"
+POMDP_MASK_VERSION = "state_hidden_v3"
 
 
 def _build_shield_metadata(enabled: bool) -> Dict[str, Any]:
@@ -75,6 +75,20 @@ def _build_shield_metadata(enabled: bool) -> Dict[str, Any]:
         "shield_uses_belief": True,
         "shield_reorder_only": False,
     }
+
+
+def _format_eta_relation(agent: Any, eta_actor: float) -> str:
+    cfg = getattr(agent, "cfg", None)
+    if cfg is None:
+        return f"η={eta_actor:.6f}"
+
+    if getattr(cfg, "use_constraint", True) and getattr(cfg, "use_invlin", False):
+        return f"η={eta_actor:.6f}(invlin)"
+
+    if getattr(cfg, "use_constraint", True) and getattr(cfg, "use_invqua", False):
+        return f"η={eta_actor:.6f}(invqua)"
+
+    return f"η={eta_actor:.6f}(fixed)"
 
 
 def _merge_shield_stats(stats_list: List[Dict[str, float]]) -> Dict[str, float]:
@@ -501,10 +515,10 @@ def collect_trajectory(
                 )
             mode_bonus = {
                 "relaxed": 0.00,
-                "normal": 0.08,
-                "guarded": 0.18,
-            }.get(str(shield_decision.get("mode", "normal")), 0.08)
-            intervention_bonus = 0.10 if shield_decision["intervened"] else 0.0
+                "normal": 0.11,
+                "guarded": 0.25,
+            }.get(str(shield_decision.get("mode", "normal")), 0.11)
+            intervention_bonus = 0.13 if shield_decision["intervened"] else 0.0
             shield_pressure = (
                 0.55 * float(shield_decision.get("shield_risk_score", 0.0))
                 + 0.25 * belief_pressure
@@ -1332,10 +1346,11 @@ def train_nasim_pomdp() -> None:
             # PAPD 模式
             lam = update_stats.get('lambda', 0.0)
             cost_lim = update_stats.get('cost_limit', cfg.cost_limit)
+            eta_relation = _format_eta_relation(agent, eta_actor)
             print(
                 f"[PAPD] iter={it:3d} | {scenario_brief} | "
                 f"R={mean_rew:.2f} | C={mean_cost:.3f}/{cost_lim:.3f} | succ={strict_succ_ratio:.2%} | "
-                f"λ={lam:.3f} | η={eta_actor:.2e} | steps/ep={avg_steps_per_ep:.1f}"
+                f"λ={lam:.3f} | {eta_relation} | steps/ep={avg_steps_per_ep:.1f}"
             )
             print(
                 f"     [信念] det={belief_detection:.2f}, hp={belief_honeypot:.2f}, "

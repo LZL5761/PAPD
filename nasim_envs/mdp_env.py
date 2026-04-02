@@ -28,6 +28,54 @@ from nasim.envs.action import PrivilegeEscalation
 from nasim.envs.utils import AccessLevel
 
 
+def _build_obs_space(target_obs_dim: int) -> gym.spaces.Box:
+    return gym.spaces.Box(
+        low=-np.inf,
+        high=np.inf,
+        shape=(int(target_obs_dim),),
+        dtype=np.float32,
+    )
+
+
+def _pad_or_truncate_obs(obs: np.ndarray, target_obs_dim: int) -> np.ndarray:
+    obs = np.asarray(obs, dtype=np.float32).reshape(-1)
+    target_obs_dim = int(target_obs_dim)
+    if obs.size == target_obs_dim:
+        return obs.astype(np.float32, copy=False)
+    if obs.size > target_obs_dim:
+        return obs[:target_obs_dim].astype(np.float32, copy=False)
+    padded = np.zeros(target_obs_dim, dtype=np.float32)
+    padded[: obs.size] = obs
+    return padded
+
+
+def infer_mdp_target_obs_dim(
+    *,
+    max_hosts: int = 10,
+    num_services: int = 3,
+    step_limit: int = 200,
+) -> int:
+    """Infer a fixed flat observation size for variable-host MDP scenes."""
+    probe_env = nasim.generate(
+        num_hosts=int(max_hosts),
+        num_services=int(num_services),
+        fully_obs=True,
+        flat_actions=True,
+        flat_obs=True,
+        step_limit=int(step_limit),
+        seed=12345,
+        random_goal=True,
+        exploit_probs=0.9,
+        privesc_probs=1.0,
+        uniform=False,
+        alpha_H=2.0,
+        alpha_V=2.0,
+        lambda_V=1.5,
+        restrictiveness=5,
+    )
+    return int(np.asarray(probe_env.reset()[0]).size)
+
+
 class NasimPAPDEnv(gym.Env):
     """对 NASimEnv 的薄封装。
 
@@ -44,11 +92,12 @@ class NasimPAPDEnv(gym.Env):
 
     metadata = {"render_modes": ["human", "ansi"]}
 
-    def __init__(self, base_env: NASimEnv):
+    def __init__(self, base_env: NASimEnv, target_obs_dim: int | None = None):
         super().__init__()
         self.base_env = base_env
+        self.target_obs_dim = int(target_obs_dim or base_env.observation_space.shape[0])
 
-        self.observation_space = base_env.observation_space
+        self.observation_space = _build_obs_space(self.target_obs_dim)
         self.action_space = base_env.action_space
 
         # 解析并缓存场景拓扑与目标主机信息，方便后续算法使用
@@ -60,7 +109,7 @@ class NasimPAPDEnv(gym.Env):
         self, *, seed: int | None = None, options: Dict[str, Any] | None = None
     ) -> Tuple[np.ndarray, Dict[str, Any]]:
         obs, info = self.base_env.reset(seed=seed, options=options)
-        obs = np.asarray(obs, dtype=np.float32)
+        obs = _pad_or_truncate_obs(obs, self.target_obs_dim)
 
         # 在 info 中放入拓扑和目标主机信息
         info = dict(info or {})
@@ -76,7 +125,7 @@ class NasimPAPDEnv(gym.Env):
         """执行一步，并返回 (obs, reward, done, info)。"""
 
         obs, reward, done_goal, done_step_limit, info = self.base_env.step(action)
-        obs = np.asarray(obs, dtype=np.float32)
+        obs = _pad_or_truncate_obs(obs, self.target_obs_dim)
 
         # 总 done: 目标达成 或 达到步数上限
         done = bool(done_goal or done_step_limit)
@@ -152,15 +201,16 @@ class NasimPAPDEnv(gym.Env):
 
 
 def make_random_nasim_env(
-    min_hosts: int = 6,
+    min_hosts: int = 8,
     max_hosts: int = 10,
     num_services: int = 3,
     step_limit: int = 200,
     seed: int | None = None,
+    target_obs_dim: int | None = None,
 ) -> NasimPAPDEnv:
     """创建一个随机 NASim MDP 环境，用于 PAPD / PPO 训练。
 
-    - host 数: 在 [min_hosts, max_hosts] 范围内均匀采样（约 15 台左右浮动）。
+    - host 数: 在 [min_hosts, max_hosts] 范围内均匀采样。
     - 服务数: 固定为 num_services。
     - fully_obs=True  : MDP 模式（全可观测）。
     - flat_actions=True: 动作空间为 Discrete(n_actions)。
@@ -224,7 +274,14 @@ def make_random_nasim_env(
     if (2, 0) in base_env.scenario.sensitive_hosts:
         del base_env.scenario.sensitive_hosts[(2, 0)]
 
-    return NasimPAPDEnv(base_env)
+    if target_obs_dim is None:
+        target_obs_dim = infer_mdp_target_obs_dim(
+            max_hosts=max(max_hosts, num_hosts),
+            num_services=num_services,
+            step_limit=step_limit,
+        )
+
+    return NasimPAPDEnv(base_env, target_obs_dim=target_obs_dim)
 
 
 # ---------------------------------------------------------------------

@@ -98,7 +98,7 @@ class POMDPConfig:
     value_coef: float = 0.5
     use_constraint: bool = True
     lambda_init: float = 0.0
-    shield_lambda_beta: float = 0.30
+    shield_lambda_beta: float = 0.39
 
     # PAPD adaptive LR hyperparameters
     use_invlin: bool = True

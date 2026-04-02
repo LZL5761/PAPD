@@ -40,9 +40,9 @@ class SafetyShieldConfig:
     min_mode_dwell_steps: int = 4
     high_risk_cutoff: float = 0.60
     relaxed_to_normal_pressure: float = 0.36
-    normal_to_guarded_pressure: float = 0.66
+    normal_to_guarded_pressure: float = 0.60
     normal_to_relaxed_pressure: float = 0.28
-    guarded_to_normal_pressure: float = 0.48
+    guarded_to_normal_pressure: float = 0.44
     mode_profiles: Dict[str, ShieldModeProfile] = field(
         default_factory=lambda: {
             "relaxed": ShieldModeProfile(

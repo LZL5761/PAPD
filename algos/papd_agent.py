@@ -45,6 +45,8 @@ class PAPDConfig:
     cost_weight: float = 50.0
     value_coef: float = 0.5
     use_constraint: bool = True
+    lambda_init: float = 0.0
+    shield_lambda_beta: float = 0.39
 
     # PAPD adaptive LR hyperparameters
     use_invlin: bool = True
@@ -71,7 +73,7 @@ class PAPDAgent:
         self.pi_optimizer = optim.Adam(self.actor.parameters(), lr=cfg.actor_lr)
         self.v_optimizer = optim.Adam(self.critic.parameters(), lr=cfg.critic_lr)
 
-        self.lambda_param = torch.tensor(0.0, device=self.device)
+        self.lambda_param = torch.tensor(cfg.lambda_init, device=self.device)
         self._lambda_int = torch.tensor(0.0, device=self.device)
         self._prev_Jc = torch.tensor(0.0, device=self.device)
 
@@ -269,8 +271,21 @@ class PAPDAgent:
             J_c, effective_cost_limit, constraint_mode = self._compute_constraint_signal(
                 cost, traj, scene_limits
             )
+            shield_pressure_mean = 0.0
+            shield_aux_gap = 0.0
+            if "shield_pressure" in traj and len(traj["shield_pressure"]) > 0:
+                shield_pressure = torch.as_tensor(
+                    traj["shield_pressure"], dtype=torch.float32, device=self.device
+                )
+                shield_pressure = torch.where(
+                    torch.isfinite(shield_pressure),
+                    shield_pressure,
+                    torch.zeros_like(shield_pressure),
+                )
+                shield_pressure_mean = float(shield_pressure.mean().item())
+                shield_aux_gap = float(cfg.shield_lambda_beta * shield_pressure_mean)
             if cfg.use_constraint:
-                g_k = J_c - effective_cost_limit
+                g_k = (J_c - effective_cost_limit) + shield_aux_gap
                 self._lambda_int = torch.clamp(self._lambda_int + g_k, min=0.0)
 
                 g_prev = self._prev_Jc - effective_cost_limit
@@ -291,6 +306,8 @@ class PAPDAgent:
             "eta_actor": float(eta),
             "cost_limit": effective_cost_limit,
             "constraint_mode": constraint_mode,
+            "shield_pressure_mean": float(shield_pressure_mean),
+            "shield_aux_gap": float(shield_aux_gap),
         }
 
     def set_cost_limit(self, new_limit: float) -> None:

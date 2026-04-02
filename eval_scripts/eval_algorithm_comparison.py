@@ -19,7 +19,7 @@ if PROJECT_ROOT not in sys.path:
 from algos.papd_agent import PAPDAgent
 from algos.ppo_lagrangian_agent import PPOLagrangianAgent
 from algos.safety_shield import SafetyShield, SafetyShieldConfig
-from nasim_envs.mdp_env import make_random_nasim_env
+from nasim_envs.mdp_env import make_random_nasim_env, infer_mdp_target_obs_dim
 
 logging.getLogger("nasim").setLevel(logging.WARNING)
 
@@ -155,6 +155,8 @@ def evaluate_checkpoint_detailed(
 ) -> Dict[str, Any]:
     ckpt = _load_checkpoint(ckpt_path)
     agent, algo_name, shield = _build_agent_from_checkpoint(ckpt, device)
+    cfg = ckpt["cfg"]
+    target_obs_dim = int(_cfg_value(cfg, "obs_dim", infer_mdp_target_obs_dim(max_hosts=10, num_services=3, step_limit=200)))
 
     attack_method_counts = {"direct": 0, "stealth": 0, "multistep": 0, "standard": 0}
     attack_method_stats = defaultdict(
@@ -183,20 +185,22 @@ def evaluate_checkpoint_detailed(
 
             base_env = make_random_nasim_env(
                 min_hosts=8,
-                max_hosts=8,
+                max_hosts=10,
                 num_services=3,
                 step_limit=200,
                 seed=eval_seed,
+                target_obs_dim=target_obs_dim,
             )
             with redirect_stdout(io.StringIO()):
                 env = MultiPathNasimEnv(base_env, verbose=False)
         else:
             env = make_random_nasim_env(
                 min_hosts=8,
-                max_hosts=8,
+                max_hosts=10,
                 num_services=3,
                 step_limit=200,
                 seed=eval_seed,
+                target_obs_dim=target_obs_dim,
             )
 
         obs, info = env.reset()

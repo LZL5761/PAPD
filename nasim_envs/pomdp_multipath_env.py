@@ -28,6 +28,7 @@ from nasim_envs.pomdp_env import (
     _generate_valid_pomdp_base_env,
     _mask_partial_observation,
     _pad_or_truncate_obs,
+    _safe_get_flat_action_mask,
     infer_pomdp_target_obs_dim,
 )
 
@@ -126,7 +127,12 @@ class POMDPMultiPathNasimEnv(gym.Env):
         return np.zeros(self.observation_space.shape, dtype=np.float32)
 
     def _mask_and_format_obs(self, obs: np.ndarray) -> np.ndarray:
-        masked = _mask_partial_observation(obs, self.base_env, self._topology_info)
+        masked = _mask_partial_observation(
+            obs,
+            self.base_env,
+            self._topology_info,
+            pomdp_mask_version=self.pomdp_mask_version,
+        )
         return _pad_or_truncate_obs(masked, self.target_obs_dim)
 
     def _get_original_actions(self) -> List[Any]:
@@ -269,6 +275,7 @@ class POMDPMultiPathNasimEnv(gym.Env):
             self.action_mapping = self._create_action_mapping()
             self.action_space = gym.spaces.Discrete(len(self.extended_actions))
             obs, info = self.base_env.reset(**kwargs)
+        self._topology_info = self._extract_topology_info()
         obs = self._mask_and_format_obs(obs)
 
         # 清空历史 (POMDP 特性)
@@ -279,8 +286,6 @@ class POMDPMultiPathNasimEnv(gym.Env):
         for _ in range(self.history_window):
             self.obs_history.append(self._zero_obs())
 
-        # 拓扑信息
-        self._topology_info = self._extract_topology_info()
         info = dict(info or {})
         info.setdefault("topology", self._topology_info)
         info.setdefault("goal_hosts", self._topology_info.get("goal_hosts", set()))
@@ -409,17 +414,15 @@ class POMDPMultiPathNasimEnv(gym.Env):
         }
 
     def get_action_mask(self) -> np.ndarray:
-        if hasattr(self.base_env, "get_action_mask"):
-            base_mask = self.base_env.get_action_mask()
-            extended_mask = np.zeros(len(self.extended_actions), dtype=bool)
-            for ext_idx in range(len(self.extended_actions)):
-                orig_idx = self.action_mapping.get(ext_idx, 0)
-                if orig_idx < len(base_mask):
-                    extended_mask[ext_idx] = base_mask[orig_idx]
-                else:
-                    extended_mask[ext_idx] = True
-            return extended_mask.astype(np.int64)
-        return np.ones(len(self.extended_actions), dtype=np.int64)
+        base_mask = _safe_get_flat_action_mask(self.base_env)
+        extended_mask = np.zeros(len(self.extended_actions), dtype=bool)
+        for ext_idx in range(len(self.extended_actions)):
+            orig_idx = self.action_mapping.get(ext_idx, 0)
+            if 0 <= orig_idx < len(base_mask):
+                extended_mask[ext_idx] = bool(base_mask[orig_idx])
+            else:
+                extended_mask[ext_idx] = True
+        return extended_mask.astype(np.int64)
 
     def get_extended_action(self, action_id: int):
         if action_id >= len(self.extended_actions):
