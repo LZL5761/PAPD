@@ -33,6 +33,7 @@ from algos.checkpoint_selection import (
 from algos.papd_agent import PAPDConfig, PAPDAgent
 from algos.papd_costs import compute_weighted_detect_cost, get_adaptive_cost_limit
 from algos.ppo_lagrangian_agent import PPOLagrangianConfig, PPOLagrangianAgent
+from algos.shield_profiles import build_mdp_shield_config, get_mdp_weak_coupling_terms
 from algos.safety_shield import SafetyShield, SafetyShieldConfig
 
 
@@ -272,14 +273,12 @@ def collect_trajectory(
             shield_risk_sum += float(shield_info.get("shield_risk_score", 0.0))
             shield_policy_risk_sum += float(shield_info.get("original_risk", 0.0))
             shield_executed_risk_sum += float(shield_info.get("executed_risk", 0.0))
-            mode_bonus = {
-                "relaxed": 0.00,
-                "normal": 0.11,
-                "guarded": 0.25,
-            }.get(str(shield_info.get("mode", "normal")), 0.11)
-            intervention_bonus = 0.13 if shield_info.get("intervened", False) else 0.0
+            mode_bonus, intervention_bonus = get_mdp_weak_coupling_terms(
+                str(shield_info.get("mode", "normal")),
+                bool(shield_info.get("intervened", False)),
+            )
             shield_pressure = (
-                0.62 * float(shield_info.get("shield_risk_score", 0.0))
+                0.60 * float(shield_info.get("shield_risk_score", 0.0))
                 + intervention_bonus
                 + mode_bonus
             )
@@ -366,6 +365,7 @@ def collect_trajectory(
                 info=info_dict,
                 reward=float(r_raw),
                 done=bool(done),
+                decision_type=str((shield_info or {}).get("decision_type", "allow")),
             )
 
         # 严格成功定义：
@@ -957,12 +957,7 @@ def _run_mixed_scene_training(
         **_build_protocol_metadata(steps_per_iter=steps_per_iter),
         **_build_shield_metadata(shield_enabled),
     }
-    shield_cfg = SafetyShieldConfig(
-        relaxed_to_normal_pressure=0.30,
-        normal_to_guarded_pressure=0.58,
-        normal_to_relaxed_pressure=0.22,
-        guarded_to_normal_pressure=0.42,
-    )
+    shield_cfg = build_mdp_shield_config()
 
     for it in range(1, total_iters + 1):
         scene_count = MIXED_SCENES_PER_UPDATE

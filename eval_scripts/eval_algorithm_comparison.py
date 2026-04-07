@@ -18,6 +18,7 @@ if PROJECT_ROOT not in sys.path:
 
 from algos.papd_agent import PAPDAgent
 from algos.ppo_lagrangian_agent import PPOLagrangianAgent
+from algos.shield_profiles import build_mdp_shield_config
 from algos.safety_shield import SafetyShield, SafetyShieldConfig
 from nasim_envs.mdp_env import make_random_nasim_env, infer_mdp_target_obs_dim
 
@@ -141,7 +142,7 @@ def _build_agent_from_checkpoint(ckpt: Dict[str, Any], device: str):
             agent.set_training_mode(False)
         except Exception:
             pass
-    shield = SafetyShield(SafetyShieldConfig()) if shield_enabled else None
+    shield = SafetyShield(build_mdp_shield_config()) if shield_enabled else None
     return agent, algo, shield
 
 
@@ -278,6 +279,7 @@ def evaluate_checkpoint_detailed(
                     info=info_dict,
                     reward=reward,
                     done=bool(done),
+                    decision_type=str((shield_info or {}).get("decision_type", "allow")),
                 )
             obs = next_obs
 

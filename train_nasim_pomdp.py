@@ -26,6 +26,7 @@ from nasim_envs.pomdp_goal_logic import (
 from nasim_envs.pomdp_multipath_env import make_random_nasim_pomdp_multipath_env
 from algos.papd_pomdp_agent import POMDPConfig, POMDPAgent
 from algos.pomdp_ppo_lagrangian_agent import POMDPPPOLagrangianConfig, POMDPPPOLagrangianAgent
+from algos.shield_profiles import get_pomdp_weak_coupling_terms
 from algos.safety_shield import SafetyShield, SafetyShieldConfig
 from algos.papd_costs import compute_weighted_detect_cost, get_adaptive_cost_limit
 from algos.checkpoint_selection import (
@@ -513,12 +514,10 @@ def collect_trajectory(
                     float(current_belief[1]),
                     float(current_belief[2]),
                 )
-            mode_bonus = {
-                "relaxed": 0.00,
-                "normal": 0.11,
-                "guarded": 0.25,
-            }.get(str(shield_decision.get("mode", "normal")), 0.11)
-            intervention_bonus = 0.13 if shield_decision["intervened"] else 0.0
+            mode_bonus, intervention_bonus = get_pomdp_weak_coupling_terms(
+                str(shield_decision.get("mode", "normal")),
+                bool(shield_decision["intervened"]),
+            )
             shield_pressure = (
                 0.55 * float(shield_decision.get("shield_risk_score", 0.0))
                 + 0.25 * belief_pressure

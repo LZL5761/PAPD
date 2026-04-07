@@ -29,6 +29,7 @@ if PROJECT_ROOT not in sys.path:
 
 from nasim.envs.utils import AccessLevel
 from nasim_envs.pomdp_goal_logic import resolve_final_goal_targets
+from algos.shield_profiles import build_pomdp_shield_config
 from algos.safety_shield import SafetyShield, SafetyShieldConfig
 
 # 抑制环境初始化输出
@@ -347,7 +348,7 @@ def create_pomdp_agent_from_checkpoint(ckpt_path: str, device: str = "cpu"):
         agent.belief_tracker._prev_obs = bt_state.get("prev_obs")
 
     shield_enabled = bool(ckpt.get("shield_enabled", False)) or "Shield" in str(algo_name)
-    shield = SafetyShield(SafetyShieldConfig()) if shield_enabled else None
+    shield = SafetyShield(build_pomdp_shield_config()) if shield_enabled else None
     return agent, algo_name, shield
 
 

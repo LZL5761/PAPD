@@ -23,6 +23,7 @@ from algos.pomdp_ppo_lagrangian_agent import (
     POMDPPPOLagrangianAgent,
     POMDPPPOLagrangianConfig,
 )
+from algos.shield_profiles import build_pomdp_shield_config
 from algos.safety_shield import SafetyShield, SafetyShieldConfig
 from algos.papd_costs import get_adaptive_cost_limit
 from algos.checkpoint_selection import (
@@ -387,7 +388,7 @@ def run_pomdp_mixed_training(
     best_success_record: Dict[str, Any] | None = None
     best_risk_record: Dict[str, Any] | None = None
     printed_model_info = False
-    shield_cfg = SafetyShieldConfig()
+    shield_cfg = build_pomdp_shield_config()
 
     for it in range(1, total_iters + 1):
         scene_count = mixed_scenes_per_update
