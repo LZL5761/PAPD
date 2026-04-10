@@ -685,6 +685,7 @@ def run_pomdp_mixed_training(
                     best_kind="best_success",
                     algo_name=algo_name,
                     protocol_meta=protocol_meta,
+                    shield_cfg=shield_cfg if shield_enabled else None,
                 ),
                 best_success_path,
             )
@@ -706,6 +707,7 @@ def run_pomdp_mixed_training(
                     best_kind="best_risk",
                     algo_name=algo_name,
                     protocol_meta=protocol_meta,
+                    shield_cfg=shield_cfg if shield_enabled else None,
                 ),
                 best_risk_path,
             )
@@ -715,7 +717,12 @@ def run_pomdp_mixed_training(
             )
 
         if ckpt_interval > 0 and it % ckpt_interval == 0:
-            ckpt = build_checkpoint_fn(agent, algo_name=algo_name, protocol_meta=protocol_meta)
+            ckpt = build_checkpoint_fn(
+                agent,
+                algo_name=algo_name,
+                protocol_meta=protocol_meta,
+                shield_cfg=shield_cfg if shield_enabled else None,
+            )
             ckpt["iter"] = int(it)
             ckpt_path = os.path.join(ckpt_dir, f"iter_{it:05d}.pt")
             torch.save(ckpt, ckpt_path)

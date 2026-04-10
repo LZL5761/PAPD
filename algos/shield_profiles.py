@@ -30,10 +30,10 @@ def build_mdp_shield_config() -> SafetyShieldConfig:
     - keep `guarded` rare and only as a tail-risk fallback
     """
     return SafetyShieldConfig(
-        relaxed_to_normal_pressure=0.26,
-        normal_to_guarded_pressure=0.58,
-        normal_to_relaxed_pressure=0.20,
-        guarded_to_normal_pressure=0.46,
+        relaxed_to_normal_pressure=0.28,
+        normal_to_guarded_pressure=0.60,
+        normal_to_relaxed_pressure=0.22,
+        guarded_to_normal_pressure=0.48,
         mode_profiles={
             "relaxed": ShieldModeProfile(
                 candidate_top_k=2,
@@ -45,21 +45,21 @@ def build_mdp_shield_config() -> SafetyShieldConfig:
             ),
             "normal": ShieldModeProfile(
                 candidate_top_k=3,
-                min_probability_ratio=0.79,
-                min_top_probability_ratio=0.44,
-                rerank_threshold=0.86,
-                rerank_margin=0.26,
+                min_probability_ratio=0.80,
+                min_top_probability_ratio=0.45,
+                rerank_threshold=0.88,
+                rerank_margin=0.24,
                 replace_enabled=False,
             ),
             "guarded": ShieldModeProfile(
                 candidate_top_k=3,
                 min_probability_ratio=0.68,
                 min_top_probability_ratio=0.32,
-                rerank_threshold=0.72,
+                rerank_threshold=0.74,
                 rerank_margin=0.14,
                 replace_enabled=True,
-                replace_threshold=0.90,
-                replace_margin=0.18,
+                replace_threshold=0.92,
+                replace_margin=0.20,
             ),
         },
     )
@@ -85,7 +85,7 @@ def get_mdp_weak_coupling_terms(mode: str, intervened: bool) -> Tuple[float, flo
     mode_bonus = {
         "relaxed": 0.00,
         "normal": 0.05,
-        "guarded": 0.14,
+        "guarded": 0.12,
     }.get(str(mode), 0.05)
     intervention_bonus = 0.08 if intervened else 0.0
     return float(mode_bonus), float(intervention_bonus)

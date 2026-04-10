@@ -9,6 +9,7 @@ from __future__ import annotations
 - 支持 PPO/PAPD/PPO-Lagrangian 算法
 """
 
+from dataclasses import asdict
 from typing import Any, Dict, List, Tuple
 
 import os
@@ -228,6 +229,7 @@ def _build_checkpoint(
     best_kind: str | None = None,
     algo_name: str = "POMDP-PAPD",
     protocol_meta: Dict[str, Any] | None = None,
+    shield_cfg: SafetyShieldConfig | None = None,
 ) -> Dict[str, Any]:
     ckpt: Dict[str, Any] = {
         "cfg": agent.cfg,
@@ -269,6 +271,8 @@ def _build_checkpoint(
         ckpt["best_kind"] = best_kind
     if protocol_meta is not None:
         ckpt.update(protocol_meta)
+    if shield_cfg is not None:
+        ckpt["shield_cfg"] = asdict(shield_cfg)
     return ckpt
 
 

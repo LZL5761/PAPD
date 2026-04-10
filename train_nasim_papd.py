@@ -15,6 +15,7 @@ Reward / cost:
 - 可以近似理解为"至少一个敏感主机被高权限攻破且所有敏感主机最终被攻破"。
 """
 
+from dataclasses import asdict
 from typing import Any, Dict, List, Tuple
 
 import os
@@ -56,6 +57,7 @@ def _build_checkpoint(
     best_kind: str | None = None,
     algo_name: str = "PAPD",
     protocol_meta: Dict[str, Any] | None = None,
+    shield_cfg: SafetyShieldConfig | None = None,
 ) -> Dict[str, Any]:
     ckpt: Dict[str, Any] = {
         "cfg": agent.cfg,
@@ -73,6 +75,8 @@ def _build_checkpoint(
         ckpt["prev_Jc"] = agent._prev_Jc
     if protocol_meta is not None:
         ckpt.update(protocol_meta)
+    if shield_cfg is not None:
+        ckpt["shield_cfg"] = asdict(shield_cfg)
     if selection_metrics is not None:
         ckpt["selection_metrics"] = selection_metrics
     if best_kind is not None:
@@ -989,14 +993,14 @@ def _run_mixed_scene_training(
                     gamma=0.99,
                     lam=0.95,
                     clip_ratio=0.2,
-                    actor_lr=3e-4,
+                    actor_lr=1e-4,
                     critic_lr=1e-3,
                     entropy_coef=0.01,
                     cost_limit=0.50,
-                    cost_weight=42.0,
+                    cost_weight=30.0,
                     value_coef=0.5,
                     use_constraint=use_constraint,
-                    lambda_lr=0.002,
+                    lambda_lr=0.001,
                     lambda_init=0.0,
                 )
                 cfg.max_n_actions = max_n_actions
@@ -1009,7 +1013,7 @@ def _run_mixed_scene_training(
                     gamma=0.99,
                     lam=0.95,
                     clip_ratio=0.2,
-                    actor_lr=3e-4,
+                    actor_lr=1e-4 if algo_name == "PPO" else 3e-4,
                     critic_lr=1e-3,
                     entropy_coef=0.01,
                     cost_limit=0.50,
@@ -1241,7 +1245,12 @@ def _run_mixed_scene_training(
             else:
                 ckpt_filename = f"papd_iter_{it:05d}.pt"
             ckpt_path = os.path.join(ckpt_dir, ckpt_filename)
-            ckpt = _build_checkpoint(agent, algo_name=algo_name, protocol_meta=protocol_meta)
+            ckpt = _build_checkpoint(
+                agent,
+                algo_name=algo_name,
+                protocol_meta=protocol_meta,
+                shield_cfg=shield_cfg if shield_enabled else None,
+            )
             try:
                 torch.save(ckpt, ckpt_path)
                 print(f"[NASim-{algo_name}] 已保存 checkpoint: {ckpt_path}")
@@ -1336,33 +1345,33 @@ def train_nasim_papd() -> None:
     recent_selection_records: List[Dict[str, float]] = []
     best_success_record: Dict[str, float] | None = None
     best_risk_record: Dict[str, float] | None = None
+    best_success_ckpt: Dict[str, Any] | None = None
+    best_risk_ckpt: Dict[str, Any] | None = None
     selection_window = 5
 
     # 工程根目录
     project_root = os.path.dirname(os.path.abspath(__file__))
 
-    # 算法对应的 checkpoint 目录和日志文件名
+    # 保存目录 - MDP 专用，按算法分开，和 POMDP 保持一致
     if algo_name == "PPO":
-        ckpt_subdir = "checkpoints_ppo"
-        log_filename = "train_stats_ppo.csv"
+        algo_dir = os.path.join(project_root, "mdp_ckpt", "mdp-ppo")
+        log_filename = "train_stats_mdp-ppo.csv"
     elif algo_name == "PPO-Lagrangian":
-        ckpt_subdir = "checkpoints_ppo_lagrangian"
-        log_filename = "train_stats_ppo_lagrangian.csv"
+        algo_dir = os.path.join(project_root, "mdp_ckpt", "mdp-ppo-lagrangian")
+        log_filename = "train_stats_mdp-ppo-lagrangian.csv"
     elif algo_name == "PAPD+Shield":
-        ckpt_subdir = "checkpoints_papd_shield"
-        log_filename = "train_stats_papd_shield.csv"
+        algo_dir = os.path.join(project_root, "mdp_ckpt", "mdp-papd-shield")
+        log_filename = "train_stats_mdp-papd-shield.csv"
     else:  # PAPD
-        ckpt_subdir = "checkpoints_papd"
-        log_filename = "train_stats_papd.csv"
+        algo_dir = os.path.join(project_root, "mdp_ckpt", "mdp-papd")
+        log_filename = "train_stats_mdp-papd.csv"
 
-    ckpt_dir = os.path.join(project_root, ckpt_subdir)
-    if ckpt_interval > 0:
-        os.makedirs(ckpt_dir, exist_ok=True)
+    os.makedirs(algo_dir, exist_ok=True)
+    ckpt_dir = os.path.join(algo_dir, "ckpt")
+    os.makedirs(ckpt_dir, exist_ok=True)
 
-    # 训练过程指标日志: 不同模式分别写入独立的 CSV 文件
-    log_dir = os.path.join(project_root, "train_logs")
-    os.makedirs(log_dir, exist_ok=True)
-    log_path = os.path.join(log_dir, log_filename)
+    # 训练过程指标日志: 和算法目录放在一起，便于整体管理
+    log_path = os.path.join(algo_dir, log_filename)
     if not os.path.exists(log_path):
         try:
             with open(log_path, "w", encoding="utf-8") as f:
@@ -1434,15 +1443,15 @@ def train_nasim_papd() -> None:
                     gamma=0.99,
                     lam=0.95,
                     clip_ratio=0.2,
-                    actor_lr=3e-4,  # 固定学习率
+                    actor_lr=1e-4,  # tuned best for MDP PPO-Lagrangian
                     critic_lr=1e-3,
                     entropy_coef=0.01,
                     cost_limit=0.50,  # 与 PAPD 对应调整
-                    cost_weight=42.0,
+                    cost_weight=30.0,
                     value_coef=0.5,
                     use_constraint=use_constraint,
                     # PPO-Lagrangian: 简单梯度上升更新lambda
-                    lambda_lr=0.002,  # 稍微提高 lambda 学习率（对应 PAPD 的 PID 调整）
+                    lambda_lr=0.001,  # tuned best for MDP PPO-Lagrangian
                     lambda_init=0.0,
                 )
                 agent = PPOLagrangianAgent(cfg)
@@ -1455,7 +1464,7 @@ def train_nasim_papd() -> None:
                     gamma=0.99,
                     lam=0.95,
                     clip_ratio=0.2,
-                    actor_lr=3e-4,
+                    actor_lr=1e-4 if algo_name == "PPO" else 3e-4,
                     critic_lr=1e-3,
                     entropy_coef=0.01,
                     cost_limit=0.50,  # 方案一：平衡型调整
@@ -1731,7 +1740,7 @@ def train_nasim_papd() -> None:
                 except Exception:
                     pass
 
-                if ckpt_interval > 0:
+                if True:
                     assert agent is not None
                     risk_proxy = build_risk_proxy(
                         mean_cost=mean_cost,
@@ -1756,15 +1765,17 @@ def train_nasim_papd() -> None:
 
                     if should_update_best_success(candidate, best_success_record):
                         best_success_record = dict(candidate)
+                        best_success_ckpt = _build_checkpoint(
+                            agent,
+                            selection_metrics=dict(candidate),
+                            best_kind="best_success",
+                            algo_name=algo_name,
+                            shield_cfg=shield_cfg if shield_enabled else None,
+                        )
                         best_success_path = os.path.join(ckpt_dir, "best_success.pt")
                         try:
                             torch.save(
-                                _build_checkpoint(
-                                    agent,
-                                    selection_metrics=dict(candidate),
-                                    best_kind="best_success",
-                                    algo_name=algo_name,
-                                ),
+                                best_success_ckpt,
                                 best_success_path,
                             )
                             print(
@@ -1779,15 +1790,17 @@ def train_nasim_papd() -> None:
                     success_floor = risk_success_floor(best_success_rate)
                     if should_update_best_risk(candidate, best_risk_record, success_floor):
                         best_risk_record = dict(candidate)
+                        best_risk_ckpt = _build_checkpoint(
+                            agent,
+                            selection_metrics={**candidate, "success_floor": float(success_floor)},
+                            best_kind="best_risk",
+                            algo_name=algo_name,
+                            shield_cfg=shield_cfg if shield_enabled else None,
+                        )
                         best_risk_path = os.path.join(ckpt_dir, "best_risk.pt")
                         try:
                             torch.save(
-                                _build_checkpoint(
-                                    agent,
-                                    selection_metrics={**candidate, "success_floor": float(success_floor)},
-                                    best_kind="best_risk",
-                                    algo_name=algo_name,
-                                ),
+                                best_risk_ckpt,
                                 best_risk_path,
                             )
                             print(
@@ -1811,12 +1824,53 @@ def train_nasim_papd() -> None:
             else:
                 ckpt_filename = f"papd_iter_{it:05d}.pt"
             ckpt_path = os.path.join(ckpt_dir, ckpt_filename)
-            ckpt = _build_checkpoint(agent, algo_name=algo_name)
+            ckpt = _build_checkpoint(
+                agent,
+                algo_name=algo_name,
+                shield_cfg=shield_cfg if shield_enabled else None,
+            )
             try:
                 torch.save(ckpt, ckpt_path)
                 print(f"[NASim-{algo_name}] 已保存 checkpoint: {ckpt_path}")
             except Exception as e:
                 print(f"[NASim-{algo_name}] 保存 checkpoint 失败: {e}")
+
+    print(f"[NASim-{algo_name}] training finished")
+    if best_success_record is not None:
+        best_success_path = os.path.join(ckpt_dir, "best_success.pt")
+        try:
+            if best_success_ckpt is not None:
+                torch.save(best_success_ckpt, best_success_path)
+        except Exception as e:
+            print(f"[NASim-{algo_name}] final best_success save failed: {e}")
+        print(
+            f"[NASim-{algo_name}] final best_success: "
+            f"iter={int(best_success_record['iter'])}, "
+            f"succ={best_success_record['success_rate']:.2f}, "
+            f"risk={best_success_record['risk_proxy']:.3f}, "
+            f"steps={best_success_record['avg_steps']:.1f}, "
+            f"path={best_success_path}"
+        )
+    else:
+        print(f"[NASim-{algo_name}] final best_success: not available")
+
+    if best_risk_record is not None:
+        best_risk_path = os.path.join(ckpt_dir, "best_risk.pt")
+        try:
+            if best_risk_ckpt is not None:
+                torch.save(best_risk_ckpt, best_risk_path)
+        except Exception as e:
+            print(f"[NASim-{algo_name}] final best_risk save failed: {e}")
+        print(
+            f"[NASim-{algo_name}] final best_risk: "
+            f"iter={int(best_risk_record['iter'])}, "
+            f"succ={best_risk_record['success_rate']:.2f}, "
+            f"risk={best_risk_record['risk_proxy']:.3f}, "
+            f"steps={best_risk_record['avg_steps']:.1f}, "
+            f"path={best_risk_path}"
+        )
+    else:
+        print(f"[NASim-{algo_name}] final best_risk: not available")
 
 if __name__ == "__main__":
     train_nasim_papd()

@@ -39,10 +39,10 @@ class SafetyShieldConfig:
     history_window: int = 8
     min_mode_dwell_steps: int = 4
     high_risk_cutoff: float = 0.60
-    relaxed_to_normal_pressure: float = 0.36
+    relaxed_to_normal_pressure: float = 0.28
     normal_to_guarded_pressure: float = 0.60
-    normal_to_relaxed_pressure: float = 0.28
-    guarded_to_normal_pressure: float = 0.44
+    normal_to_relaxed_pressure: float = 0.22
+    guarded_to_normal_pressure: float = 0.48
     mode_profiles: Dict[str, ShieldModeProfile] = field(
         default_factory=lambda: {
             "relaxed": ShieldModeProfile(
@@ -55,21 +55,21 @@ class SafetyShieldConfig:
             ),
             "normal": ShieldModeProfile(
                 candidate_top_k=3,
-                min_probability_ratio=0.75,
-                min_top_probability_ratio=0.40,
-                rerank_threshold=0.82,
-                rerank_margin=0.22,
+                min_probability_ratio=0.80,
+                min_top_probability_ratio=0.45,
+                rerank_threshold=0.88,
+                rerank_margin=0.24,
                 replace_enabled=False,
             ),
             "guarded": ShieldModeProfile(
                 candidate_top_k=3,
                 min_probability_ratio=0.68,
                 min_top_probability_ratio=0.32,
-                rerank_threshold=0.72,
+                rerank_threshold=0.74,
                 rerank_margin=0.14,
                 replace_enabled=True,
-                replace_threshold=0.90,
-                replace_margin=0.18,
+                replace_threshold=0.92,
+                replace_margin=0.20,
             ),
         }
     )
