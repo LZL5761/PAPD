@@ -1,12 +1,12 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 """Training script: PAPD on random NASim POMDP environment.
 
-与 train_nasim_papd.py 类似，但使用 POMDP 环境：
-- 使用 nasim_envs.pomdp_env.POMDPNasimEnv (fully_obs=False)
-- 信念状态追踪
-- 支持多路径扩展动作 (direct/stealth/multistep)
-- 支持 PPO/PAPD/PPO-Lagrangian 算法
+涓?train_nasim_papd.py 绫讳技锛屼絾浣跨敤 POMDP 鐜锛?
+- 浣跨敤 nasim_envs.pomdp_env.POMDPNasimEnv (fully_obs=False)
+- 淇″康鐘舵€佽拷韪?
+- 鏀寔澶氳矾寰勬墿灞曞姩浣?(direct/stealth/multistep)
+- 鏀寔 PPO/PAPD/PPO-Lagrangian 绠楁硶
 """
 
 from dataclasses import asdict
@@ -30,15 +30,6 @@ from algos.pomdp_ppo_lagrangian_agent import POMDPPPOLagrangianConfig, POMDPPPOL
 from algos.shield_profiles import get_pomdp_weak_coupling_terms
 from algos.safety_shield import SafetyShield, SafetyShieldConfig
 from algos.papd_costs import compute_weighted_detect_cost, get_adaptive_cost_limit
-from algos.checkpoint_selection import (
-    build_risk_proxy,
-    risk_success_floor,
-    should_update_best_risk,
-    should_update_best_success,
-    summarize_recent_records,
-)
-
-
 POMDP_EXPLORATION_NEW_HOST_BONUS = 0.3
 POMDP_EXPLORATION_FIRST_DISCOVER_BONUS = 0.10
 POMDP_EXPLORATION_INFO_GAIN_BONUS = 0.00
@@ -82,15 +73,15 @@ def _build_shield_metadata(enabled: bool) -> Dict[str, Any]:
 def _format_eta_relation(agent: Any, eta_actor: float) -> str:
     cfg = getattr(agent, "cfg", None)
     if cfg is None:
-        return f"η={eta_actor:.6f}"
+        return f"畏={eta_actor:.6f}"
 
     if getattr(cfg, "use_constraint", True) and getattr(cfg, "use_invlin", False):
-        return f"η={eta_actor:.6f}(invlin)"
+        return f"畏={eta_actor:.6f}(invlin)"
 
     if getattr(cfg, "use_constraint", True) and getattr(cfg, "use_invqua", False):
-        return f"η={eta_actor:.6f}(invqua)"
+        return f"畏={eta_actor:.6f}(invqua)"
 
-    return f"η={eta_actor:.6f}(fixed)"
+    return f"畏={eta_actor:.6f}(fixed)"
 
 
 def _merge_shield_stats(stats_list: List[Dict[str, float]]) -> Dict[str, float]:
@@ -119,7 +110,7 @@ def _merge_shield_stats(stats_list: List[Dict[str, float]]) -> Dict[str, float]:
 
 
 def get_base_env(env):
-    """获取底层的NASimEnv，兼容多路径环境包装 - 与MDP版本统一"""
+    """鑾峰彇搴曞眰鐨凬ASimEnv锛屽吋瀹瑰璺緞鐜鍖呰 - 涓嶮DP鐗堟湰缁熶竴"""
     if hasattr(env, 'base_env') and hasattr(env.base_env, 'base_env'):
         return env.base_env.base_env
     elif hasattr(env, 'base_env'):
@@ -131,32 +122,6 @@ def get_base_env(env):
 def _should_write_csv_header(csv_path: str | os.PathLike[str]) -> bool:
     path = os.fspath(csv_path)
     return (not os.path.exists(path)) or os.path.getsize(path) == 0
-
-
-def _build_selection_candidate(
-    iteration: int,
-    mean_cost: float,
-    mean_rew: float,
-    avg_steps: float,
-    success_rate: float,
-    direct_ratio: float,
-    stealth_ratio: float,
-    multistep_ratio: float,
-) -> Dict[str, float]:
-    standard_ratio = max(0.0, 1.0 - float(direct_ratio) - float(stealth_ratio) - float(multistep_ratio))
-    risk_proxy = build_risk_proxy(
-        mean_cost=mean_cost,
-        direct_ratio=direct_ratio,
-        standard_ratio=standard_ratio,
-    )
-    return {
-        "iter": float(iteration),
-        "success_rate": float(success_rate),
-        "risk_proxy": float(risk_proxy),
-        "avg_steps": float(avg_steps),
-        "mean_cost": float(mean_cost),
-        "mean_rew": float(mean_rew),
-    }
 
 
 def _compute_first_discover_bonus(num_new_hosts: int, uncertainty: float | None = None) -> float:
@@ -217,16 +182,14 @@ def _format_example_path_summary(ep: Dict[str, Any], final_goal_hosts: set) -> s
     first_hit_step = path_events[0][0]
     scene_goals = ep.get("selected_goal_hosts") or (sorted(final_goal_hosts) if final_goal_hosts else [])
     return (
-        f"     [示例路径] 场景终点={scene_goals}, 命中敏感主机={hit_goal_hosts}, "
-        f"ROOT={ep.get('root_hosts_total', '?')}, 首达={first_hit_step}步, "
+        f"     [绀轰緥璺緞] 鍦烘櫙缁堢偣={scene_goals}, 鍛戒腑鏁忔劅涓绘満={hit_goal_hosts}, "
+        f"ROOT={ep.get('root_hosts_total', '?')}, 棣栬揪={first_hit_step}姝? "
         f"R={ep.get('reward', 0.0):.1f}"
     )
 
 
 def _build_checkpoint(
     agent,
-    selection_metrics: Dict[str, Any] | None = None,
-    best_kind: str | None = None,
     algo_name: str = "POMDP-PAPD",
     protocol_meta: Dict[str, Any] | None = None,
     shield_cfg: SafetyShieldConfig | None = None,
@@ -245,7 +208,7 @@ def _build_checkpoint(
     if hasattr(agent, "_prev_Jc"):
         ckpt["prev_Jc"] = agent._prev_Jc
 
-    # 保存信念估计器状态 (POMDP 特有)
+    # 淇濆瓨淇″康浼拌鍣ㄧ姸鎬?(POMDP 鐗规湁)
     if hasattr(agent, "belief_estimator") and agent.belief_estimator is not None:
         ckpt["belief_estimator_state_dict"] = agent.belief_estimator.state_dict()
         ckpt["belief_optimizer_state"] = agent.belief_optimizer.state_dict()
@@ -265,10 +228,6 @@ def _build_checkpoint(
             "action_history": list(agent.belief_tracker._action_history),
         }
 
-    if selection_metrics is not None:
-        ckpt["selection_metrics"] = selection_metrics
-    if best_kind is not None:
-        ckpt["best_kind"] = best_kind
     if protocol_meta is not None:
         ckpt.update(protocol_meta)
     if shield_cfg is not None:
@@ -277,31 +236,31 @@ def _build_checkpoint(
 
 
 def _load_checkpoint(ckpt_path: str, agent) -> bool:
-    """从 checkpoint 恢复 agent 状态（包括信念估计器）。
+    """浠?checkpoint 鎭㈠ agent 鐘舵€侊紙鍖呮嫭淇″康浼拌鍣級銆?
 
-    支持 POMDPAgent 和 POMDPPPOLagrangianAgent。
+    鏀寔 POMDPAgent 鍜?POMDPPPOLagrangianAgent銆?
 
     Args:
-        ckpt_path: checkpoint 文件路径
-        agent: 已初始化的 agent 实例（POMDPAgent 或 POMDPPPOLagrangianAgent）
+        ckpt_path: checkpoint 鏂囦欢璺緞
+        agent: 宸插垵濮嬪寲鐨?agent 瀹炰緥锛圥OMDPAgent 鎴?POMDPPPOLagrangianAgent锛?
 
     Returns:
-        是否成功加载
+        鏄惁鎴愬姛鍔犺浇
     """
     try:
         ckpt = torch.load(ckpt_path, map_location=agent.device, weights_only=False)
 
-        # 恢复 actor/critic
+        # 鎭㈠ actor/critic
         agent.actor.load_state_dict(ckpt["actor_state_dict"])
         agent.critic.load_state_dict(ckpt["critic_state_dict"])
 
-        # 恢复优化器状态
+        # 鎭㈠浼樺寲鍣ㄧ姸鎬?
         if "pi_optimizer_state" in ckpt:
             agent.pi_optimizer.load_state_dict(ckpt["pi_optimizer_state"])
         if "v_optimizer_state" in ckpt:
             agent.v_optimizer.load_state_dict(ckpt["v_optimizer_state"])
 
-        # 恢复 lambda 参数 (PAPD 模式)
+        # 鎭㈠ lambda 鍙傛暟 (PAPD 妯″紡)
         if hasattr(agent, "_lambda_int") and "lambda_int" in ckpt:
             agent._lambda_int = ckpt["lambda_int"].to(agent.device)
         if hasattr(agent, "_prev_Jc") and "prev_Jc" in ckpt:
@@ -309,17 +268,17 @@ def _load_checkpoint(ckpt_path: str, agent) -> bool:
         if "lambda_param" in ckpt:
             agent.lambda_param = ckpt["lambda_param"].to(agent.device)
 
-        # 恢复信念估计器状态 (POMDP 特有)
+        # 鎭㈠淇″康浼拌鍣ㄧ姸鎬?(POMDP 鐗规湁)
         if "belief_estimator_state_dict" in ckpt and agent.belief_estimator is not None:
             agent.belief_estimator.load_state_dict(ckpt["belief_estimator_state_dict"])
-            print(f"  [加载] 信念估计器状态已恢复")
+            print(f"  [鍔犺浇] 淇″康浼拌鍣ㄧ姸鎬佸凡鎭㈠")
         if "belief_optimizer_state" in ckpt and hasattr(agent, "belief_optimizer"):
             try:
                 agent.belief_optimizer.load_state_dict(ckpt["belief_optimizer_state"])
             except Exception:
-                print(f"  [警告] 无法恢复信念优化器状态，使用随机初始化")
+                print("  [警告] 无法恢复信念优化器状态，使用随机初始化")
 
-        # 恢复信念追踪器状态 (POMDP 特有)
+        # 鎭㈠淇″康杩借釜鍣ㄧ姸鎬?(POMDP 鐗规湁)
         if "belief_tracker_state" in ckpt and hasattr(agent, "belief_tracker"):
             bt_state = ckpt["belief_tracker_state"]
             agent.belief_tracker.belief_state = bt_state["belief_state"].copy()
@@ -331,17 +290,17 @@ def _load_checkpoint(ckpt_path: str, agent) -> bool:
                 agent.belief_tracker._reward_history = list(bt_state["reward_history"])
             if "action_history" in bt_state:
                 agent.belief_tracker._action_history = list(bt_state["action_history"])
-            print(f"  [加载] 信念追踪器状态已恢复 (step_count={agent.belief_tracker.step_count})")
+            print(f"  [鍔犺浇] 淇″康杩借釜鍣ㄧ姸鎬佸凡鎭㈠ (step_count={agent.belief_tracker.step_count})")
 
         algo = ckpt.get("algo", "Unknown")
-        print(f"  [加载] Checkpoint 已加载: {ckpt_path} (算法: {algo})")
+        print(f"  [鍔犺浇] Checkpoint 宸插姞杞? {ckpt_path} (绠楁硶: {algo})")
         return True
 
     except FileNotFoundError:
-        print(f"  [错误] Checkpoint 文件不存在: {ckpt_path}")
+        print(f"  [閿欒] Checkpoint 鏂囦欢涓嶅瓨鍦? {ckpt_path}")
         return False
     except Exception as e:
-        print(f"  [错误] 加载 Checkpoint 失败: {e}")
+        print(f"  [閿欒] 鍔犺浇 Checkpoint 澶辫触: {e}")
         return False
 
 
@@ -349,11 +308,11 @@ def _maybe_restrict_goal_hosts(
     goal_hosts: set,
     goal_subnets: set,
 ) -> Tuple[set, set]:
-    """目标主机选择（已简化）。
+    """鐩爣涓绘満閫夋嫨锛堝凡绠€鍖栵級銆?
 
-    (2,0) 已在环境生成时移除，只剩下随机目标主机，无需特殊处理。
+    (2,0) 宸插湪鐜鐢熸垚鏃剁Щ闄わ紝鍙墿涓嬮殢鏈虹洰鏍囦富鏈猴紝鏃犻渶鐗规畩澶勭悊銆?
     """
-    # 直接返回输入，不再需要特殊处理
+    # 鐩存帴杩斿洖杈撳叆锛屼笉鍐嶉渶瑕佺壒娈婂鐞?
     return goal_hosts, goal_subnets
 
 
@@ -385,32 +344,32 @@ def collect_trajectory(
     ep_stats: List[Dict[str, Any]] = []
     ep_root_events: List[Tuple[int, Tuple[int, int]]] = []
     ep_root_seen: set[Tuple[int, int]] = set()
-    ep_step_indices: List[int] = []  # 记录当前 episode 中每一步在全局 buffer 中的索引
+    ep_step_indices: List[int] = []  # 璁板綍褰撳墠 episode 涓瘡涓€姝ュ湪鍏ㄥ眬 buffer 涓殑绱㈠紩
     ep_strict_success = False
 
-    # 攻击方式统计 (与MDP版本统一)
+    # 鏀诲嚮鏂瑰紡缁熻 (涓嶮DP鐗堟湰缁熶竴)
     attack_method_stats = {"direct": 0, "stealth": 0, "multistep": 0, "standard": 0}
 
-    # 深度奖励 shaping (与MDP版本统一)
+    # 娣卞害濂栧姳 shaping (涓嶮DP鐗堟湰缁熶竴)
     ep_best_depth = 0
     ep_depth_increase_count = 0
     subnet_depths = None
 
-    # Hop距离shaping
+    # Hop璺濈shaping
     ep_prev_min_hops = None
     ep_steps = 0
     ep_reward_sum = 0.0
     ep_cost_sum = 0.0
     ep_seen_reachable_hosts: set = set()
 
-    # 重置信念
+    # 閲嶇疆淇″康
     agent.reset_belief()
 
     obs, info = env.reset()
 
-    # 随机化目标选择：(2,0)已在环境生成时移除，只剩下随机目标主机
-    # - 单个敏感主机：直接作为目标
-    # - 多个主机：随机选一台
+    # 闅忔満鍖栫洰鏍囬€夋嫨锛?2,0)宸插湪鐜鐢熸垚鏃剁Щ闄わ紝鍙墿涓嬮殢鏈虹洰鏍囦富鏈?
+    # - 鍗曚釜鏁忔劅涓绘満锛氱洿鎺ヤ綔涓虹洰鏍?
+    # - 澶氫釜涓绘満锛氶殢鏈洪€変竴鍙?
     goal_hosts = info.get("goal_hosts", set())
     raw_goal_hosts = {(int(s), int(h)) for (s, h) in info.get("goal_hosts", set())}
     raw_goal_subnets = {int(s) for s in info.get("goal_subnets", set())}
@@ -421,18 +380,18 @@ def collect_trajectory(
         effective_goal_subnets = {int(s) for (s, _) in effective_goal_hosts}
     far_goal_subnets = {4, 5}
 
-    # 远端场景标志 - 基于随机化后的最终目标子网
+    # 杩滅鍦烘櫙鏍囧織 - 鍩轰簬闅忔満鍖栧悗鐨勬渶缁堢洰鏍囧瓙缃?
     far_goal_subnets = {4, 5}
     _final_goal_subnets = effective_goal_subnets
     is_far_goal_scene = bool(effective_goal_subnets) and all(s in far_goal_subnets for s in effective_goal_subnets)
     has_subnet5_goal = any(s == 5 for s in effective_goal_subnets)
 
-    # 探索奖励系数 (与MDP版本统一，但POMDP需要增强)
+    # 鎺㈢储濂栧姳绯绘暟 (涓嶮DP鐗堟湰缁熶竴锛屼絾POMDP闇€瑕佸寮?
     EXPLORATION_NEW_HOST_BONUS = 0.5
     EXPLORATION_FIRST_DISCOVER_BONUS = 1.0
     EXPLORATION_INFO_GAIN_BONUS = 0.0
 
-    # 信念统计
+    # 淇″康缁熻
     belief_detection_list = []
     belief_honeypot_list = []
     belief_uncertainty_list = []
@@ -452,7 +411,7 @@ def collect_trajectory(
 
     step_limit = 200
     try:
-        # 兼容多路径环境包装：env -> POMDPMultiPathEnv -> POMDPNasimEnv -> NASimEnv
+        # 鍏煎澶氳矾寰勭幆澧冨寘瑁咃細env -> POMDPMultiPathEnv -> POMDPNasimEnv -> NASimEnv
         if hasattr(env, 'base_env') and hasattr(env.base_env, 'base_env'):
             step_limit = getattr(env.base_env.base_env.scenario, "step_limit", 200)
         elif hasattr(env, 'base_env'):
@@ -469,7 +428,7 @@ def collect_trajectory(
                 action_mask = env.get_action_mask()
                 if isinstance(action_mask, np.ndarray) and action_mask.ndim == 1:
                     if len(action_mask) != env.action_space.n:
-                        print(f"[WARNING] 动作掩码维度不匹配: mask={len(action_mask)}, env={env.action_space.n}")
+                        print(f"[WARNING] 鍔ㄤ綔鎺╃爜缁村害涓嶅尮閰? mask={len(action_mask)}, env={env.action_space.n}")
                         action_mask = None
             except Exception:
                 action_mask = None
@@ -532,7 +491,7 @@ def collect_trajectory(
         else:
             shield_pressure_buf.append(0.0)
 
-        # 信念统计
+        # 淇″康缁熻
         if len(current_belief) >= 3:
             belief_detection_list.append(current_belief[0])
             belief_honeypot_list.append(current_belief[1])
@@ -566,11 +525,11 @@ def collect_trajectory(
         base_reward = float(reward)
         dense_shaping_bonus = 0.0
 
-        # 检测风险 cost
+        # 妫€娴嬮闄?cost
         info_dict = info or {}
         attack_method = info_dict.get("attack_method", "standard")
 
-        # 攻击方式统计 (与MDP版本统一)
+        # 鏀诲嚮鏂瑰紡缁熻 (涓嶮DP鐗堟湰缁熶竴)
         if attack_method in attack_method_stats:
             attack_method_stats[attack_method] += 1
 
@@ -588,7 +547,7 @@ def collect_trajectory(
             is_remote=action_is_remote,
         )
 
-        # ROOT权限成功检测：与MDP版本一致 - 攻破任意一台终点主机就算成功
+        # ROOT鏉冮檺鎴愬姛妫€娴嬶細涓嶮DP鐗堟湰涓€鑷?- 鏀荤牬浠绘剰涓€鍙扮粓鐐逛富鏈哄氨绠楁垚鍔?
         ep_strict_success = False
         base_env = get_base_env(env)
         if base_env is not None:
@@ -596,7 +555,7 @@ def collect_trajectory(
             network = getattr(base_env, "network", None)
             if state is not None and network is not None:
                 try:
-                    # 遍历终点子网中的敏感主机，攻破任意一台即成功
+                    # 閬嶅巻缁堢偣瀛愮綉涓殑鏁忔劅涓绘満锛屾敾鐮翠换鎰忎竴鍙板嵆鎴愬姛
                     for addr in network.sensitive_addresses:
                         try:
                             s, h = int(addr[0]), int(addr[1])
@@ -614,7 +573,7 @@ def collect_trajectory(
 
         is_terminal_goal_step = bool(info_dict.get("done_by_goal", False) or ep_strict_success)
 
-        # 新主机探索奖励 shaping (POMDP 增强版)
+        # 鏂颁富鏈烘帰绱㈠鍔?shaping (POMDP 澧炲己鐗?
         if base_env is not None:
             state = getattr(base_env, "current_state", None)
             network = getattr(base_env, "network", None)
@@ -633,7 +592,7 @@ def collect_trajectory(
                             newly_reached.append(sh)
                     if newly_reached:
                         dense_shaping_bonus += POMDP_EXPLORATION_NEW_HOST_BONUS * float(len(newly_reached))
-                        # POMDP 特有：首次发现新主机额外奖励（基于信念不确定性动态调整）
+                        # POMDP 鐗规湁锛氶娆″彂鐜版柊涓绘満棰濆濂栧姳锛堝熀浜庝俊蹇典笉纭畾鎬у姩鎬佽皟鏁达級
                         if not is_terminal_goal_step:
                             uncertainty = current_belief[2] if len(current_belief) >= 3 else None
                             dense_shaping_bonus += _compute_first_discover_bonus(
@@ -648,7 +607,7 @@ def collect_trajectory(
             uncertainty = current_belief[2]
             dense_shaping_bonus += _compute_info_gain_bonus(uncertainty)
 
-        # Hop距离shaping (与MDP版本统一: 使用compromised状态)
+        # Hop璺濈shaping (涓嶮DP鐗堟湰缁熶竴: 浣跨敤compromised鐘舵€?
         if base_env is not None:
             state = getattr(base_env, "current_state", None)
             network = getattr(base_env, "network", None)
@@ -686,7 +645,7 @@ def collect_trajectory(
                 except Exception:
                     pass
 
-        # 深度奖励 shaping (与MDP版本统一)
+        # 娣卞害濂栧姳 shaping (涓嶮DP鐗堟湰缁熶竴)
         if base_env is not None:
             state = getattr(base_env, "current_state", None)
             network = getattr(base_env, "network", None)
@@ -722,7 +681,7 @@ def collect_trajectory(
                         ep_best_depth = new_best_depth
                         ep_depth_increase_count += 1
 
-        # 获取观测历史供信念估计使用
+        # 鑾峰彇瑙傛祴鍘嗗彶渚涗俊蹇典及璁′娇鐢?
         clipped_dense_bonus = _clip_dense_shaping_bonus(dense_shaping_bonus)
         dense_bonus_list.append(float(clipped_dense_bonus))
         reward = base_reward + clipped_dense_bonus
@@ -733,7 +692,7 @@ def collect_trajectory(
             except Exception:
                 pass
 
-        # 更新信念 (现在支持 obs_history)
+        # 鏇存柊淇″康 (鐜板湪鏀寔 obs_history)
         next_belief = agent.update_belief(next_obs, a, reward, done, obs_history)
         if shield is not None:
             shield.record_step(
@@ -745,7 +704,7 @@ def collect_trajectory(
                 decision_type=str(shield_decision["decision_type"]) if shield_decision is not None else "allow",
             )
 
-        # 记录 - 使用copy避免内存问题
+        # 璁板綍 - 浣跨敤copy閬垮厤鍐呭瓨闂
         obs_buf.append(obs.copy())
         act_buf.append(a)
         logp_buf.append(logp)
@@ -765,7 +724,7 @@ def collect_trajectory(
         ep_step_indices.append(steps_collected - 1)
 
         if done:
-            # 成功时加终点奖励和速度奖励 (与MDP版本统一)
+            # 鎴愬姛鏃跺姞缁堢偣濂栧姳鍜岄€熷害濂栧姳 (涓嶮DP鐗堟湰缁熶竴)
             if ep_strict_success and ep_step_indices:
                 bonus = compute_mdp_style_goal_bonus(
                     goal_subnets=effective_goal_subnets,
@@ -778,7 +737,7 @@ def collect_trajectory(
                 rew_buf[last_idx] += float(bonus)
                 ep_reward_sum += float(bonus)
 
-            # 统计本 episode 结束时 ROOT 权限主机数量
+            # 缁熻鏈?episode 缁撴潫鏃?ROOT 鏉冮檺涓绘満鏁伴噺
             root_hosts_total = 0
             root_goal_hosts = 0
             base_env = get_base_env(env)
@@ -886,34 +845,34 @@ def train_nasim_pomdp() -> None:
 
     steps_per_iter = 4096
 
-    # 控制台交互
+    # 鎺у埗鍙颁氦浜?
     try:
-        max_iter_str = input("请输入要运行的最大迭代次数(默认 200): ").strip()
+        max_iter_str = input("璇疯緭鍏ヨ杩愯鐨勬渶澶ц凯浠ｆ鏁?榛樿 200): ").strip()
     except EOFError:
         max_iter_str = ""
     if max_iter_str:
         try:
             total_iters = max(1, int(max_iter_str))
         except ValueError:
-            print("[POMDP] 无法解析迭代次数，使用默认值 200")
+            print("[POMDP] 无法解析迭代次数，使用默认 200")
             total_iters = 200
     else:
         total_iters = 200
 
     try:
-        ckpt_str = input("每隔多少个迭代保存一次模型 checkpoint？(0 或空表示不保存，默认 0): ").strip()
+        ckpt_str = input("每隔多少个迭代保存一次 checkpoint？(0 或空表示不保存，默认 0): ").strip()
     except EOFError:
         ckpt_str = ""
     if ckpt_str:
         try:
             ckpt_interval = max(0, int(ckpt_str))
         except ValueError:
-            print("[POMDP] 无法解析 checkpoint 间隔，使用默认值 0")
+            print("[POMDP] 无法解析 checkpoint 间隔，使用默认 0")
             ckpt_interval = 0
     else:
         ckpt_interval = 0
 
-    # 算法模式选择: 1 = 纯 PPO, 2 = PAPD, 3 = PPO-Lagrangian, 4 = PAPD+Shield
+    # 绠楁硶妯″紡閫夋嫨: 1 = 绾?PPO, 2 = PAPD, 3 = PPO-Lagrangian, 4 = PAPD+Shield
     try:
         mode_str = input("请选择算法模式 [1=纯 PPO, 2=PAPD, 3=PPO-Lagrangian, 4=PAPD+Shield] (默认 2): ").strip()
     except EOFError:
@@ -929,7 +888,7 @@ def train_nasim_pomdp() -> None:
         algo_name = "POMDP-PAPD+Shield"
         use_ppo_lagrangian = False
         shield_enabled = True
-        print("[POMDP] 使用 PAPD+Shield 模式 (PAPD + 轻量动态软盾)")
+        print("[POMDP] 使用 PAPD+Shield 模式（PAPD + 动态软盾）")
     elif mode_str == "3":
         use_constraint = True
         algo_name = "POMDP-PPO-Lagrangian"
@@ -941,28 +900,28 @@ def train_nasim_pomdp() -> None:
         use_ppo_lagrangian = False
         print("[POMDP] 使用 PAPD 模式（有约束）")
 
-    # 多路径环境选项 (与 MDP 版本同步)
+    # 澶氳矾寰勭幆澧冮€夐」 (涓?MDP 鐗堟湰鍚屾)
     try:
         multipath_str = input("是否启用多路径扩展动作 (direct/stealth/multistep)? [y/N] (默认 y): ").strip().lower()
     except EOFError:
         multipath_str = "y"
     enable_multipath = multipath_str == "y" or multipath_str == ""
 
-    # 神经网络信念估计选项 (POMDP 特有)
-    # 使用改进的 BeliefTracker (基于观测历史统计) 不需要神经网络
-    # 如果想用神经网络信念估计，设置 use_neural_belief=True
+    # 绁炵粡缃戠粶淇″康浼拌閫夐」 (POMDP 鐗规湁)
+    # 浣跨敤鏀硅繘鐨?BeliefTracker (鍩轰簬瑙傛祴鍘嗗彶缁熻) 涓嶉渶瑕佺缁忕綉缁?
+    # 濡傛灉鎯崇敤绁炵粡缃戠粶淇″康浼拌锛岃缃?use_neural_belief=True
     try:
-        neural_str = input("是否使用神经网络信念估计? [y/N] (默认 N，使用改进的统计信念追踪): ").strip().lower()
+        neural_str = input("鏄惁浣跨敤绁炵粡缃戠粶淇″康浼拌? [y/N] (榛樿 N锛屼娇鐢ㄦ敼杩涚殑缁熻淇″康杩借釜): ").strip().lower()
     except EOFError:
         neural_str = "n"
     use_neural_belief = neural_str == "y"
 
     if use_neural_belief:
-        print("[POMDP] 使用神经网络信念估计 + 统计信念追踪 (融合)")
+        print("[POMDP] 浣跨敤绁炵粡缃戠粶淇″康浼拌 + 缁熻淇″康杩借釜 (铻嶅悎)")
     else:
-        print("[POMDP] 使用改进的统计信念追踪 (基于观测历史)")
+        print("[POMDP] 浣跨敤鏀硅繘鐨勭粺璁′俊蹇佃拷韪?(鍩轰簬瑙傛祴鍘嗗彶)")
 
-    # 保存目录 - POMDP 专用，按算法分开
+    # 淇濆瓨鐩綍 - POMDP 涓撶敤锛屾寜绠楁硶鍒嗗紑
     pomdp_dir = "pomdp_ckpt"
     if use_ppo_lagrangian:
         algo_dir = os.path.join(pomdp_dir, "pomdp-ppo-lagrangian")
@@ -975,24 +934,24 @@ def train_nasim_pomdp() -> None:
     ckpt_dir = os.path.join(algo_dir, "ckpt")
     os.makedirs(ckpt_dir, exist_ok=True)
 
-    # 加载已有 checkpoint 的选项
+    # 鍔犺浇宸叉湁 checkpoint 鐨勯€夐」
     resume_from_ckpt = None
     resume_iter = 0
     try:
-        load_str = input("是否从 checkpoint 恢复训练? [y/N] (默认 N): ").strip().lower()
+        load_str = input("鏄惁浠?checkpoint 鎭㈠璁粌? [y/N] (榛樿 N): ").strip().lower()
     except EOFError:
         load_str = "n"
     if load_str == "y":
-        # 列出可用的 checkpoint
+        # 鍒楀嚭鍙敤鐨?checkpoint
         ckpt_files = []
         if os.path.exists(ckpt_dir):
             ckpt_files = [f for f in os.listdir(ckpt_dir) if f.endswith('.pt')]
         if ckpt_files:
-            print(f"  可用的 checkpoint 文件:")
+            print(f"  鍙敤鐨?checkpoint 鏂囦欢:")
             for i, f in enumerate(sorted(ckpt_files)):
                 print(f"    [{i}] {f}")
             try:
-                select_str = input("请选择要加载的 checkpoint 编号 (或直接输入路径): ").strip()
+                select_str = input("璇烽€夋嫨瑕佸姞杞界殑 checkpoint 缂栧彿 (鎴栫洿鎺ヨ緭鍏ヨ矾寰?: ").strip()
                 if select_str.isdigit() and int(select_str) < len(ckpt_files):
                     resume_from_ckpt = os.path.join(ckpt_dir, sorted(ckpt_files)[int(select_str)])
                 elif select_str:
@@ -1001,12 +960,12 @@ def train_nasim_pomdp() -> None:
                     else:
                         resume_from_ckpt = os.path.join(ckpt_dir, select_str)
                     if not os.path.exists(resume_from_ckpt):
-                        print(f"  [警告] 文件不存在: {resume_from_ckpt}")
+                        print(f"  [璀﹀憡] 鏂囦欢涓嶅瓨鍦? {resume_from_ckpt}")
                         resume_from_ckpt = None
             except EOFError:
                 pass
         else:
-            print("  [信息] 没有找到可用的 checkpoint 文件")
+            print("  [淇℃伅] 娌℃湁鎵惧埌鍙敤鐨?checkpoint 鏂囦欢")
 
     csv_path: str
     if use_ppo_lagrangian:
@@ -1016,10 +975,10 @@ def train_nasim_pomdp() -> None:
     else:
         csv_path = os.path.join(algo_dir, f"train_stats_{algo_name.lower()}.csv")
 
-    # 非恢复训练时：清理旧 CSV，确保每次运行都是干净的
-    # 只有恢复训练时才追加到已有文件
+    # 闈炴仮澶嶈缁冩椂锛氭竻鐞嗘棫 CSV锛岀‘淇濇瘡娆¤繍琛岄兘鏄共鍑€鐨?
+    # 鍙湁鎭㈠璁粌鏃舵墠杩藉姞鍒板凡鏈夋枃浠?
     if resume_from_ckpt is None and os.path.exists(csv_path):
-        print(f"  [信息] 清理旧 CSV 文件: {csv_path}")
+        print(f"  [淇℃伅] 娓呯悊鏃?CSV 鏂囦欢: {csv_path}")
         os.remove(csv_path)
 
     should_write_csv_header = _should_write_csv_header(csv_path)
@@ -1027,17 +986,17 @@ def train_nasim_pomdp() -> None:
     if should_write_csv_header:
         csv_file.write("iter,reward,cost,J_cost,J_reward,lambda,eta_actor,steps,success_rate,belief_detection,belief_honeypot,belief_uncertainty,belief_stability,belief_volatility,pomdp_dense_bonus_mean,direct_ratio,stealth_ratio,multistep_ratio\n")
 
-    # Agent初始化标志（首次迭代时创建）
+    # Agent鍒濆鍖栨爣蹇楋紙棣栨杩唬鏃跺垱寤猴級
     agent = None
     printed_model_info = False
     obs_dim = None
     n_actions = None
 
-    # POMDP版本：固定num_hosts以确保obs_dim一致（每次迭代重建环境时）
-    # MDP版本使用min_hosts~max_hosts随机，但POMDP的obs_dim会随num_hosts变化
+    # POMDP鐗堟湰锛氬浐瀹歯um_hosts浠ョ‘淇漮bs_dim涓€鑷达紙姣忔杩唬閲嶅缓鐜鏃讹級
+    # MDP鐗堟湰浣跨敤min_hosts~max_hosts闅忔満锛屼絾POMDP鐨刼bs_dim浼氶殢num_hosts鍙樺寲
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    print(f"[POMDP] 使用设备: {device}")
+    print(f"[POMDP] 浣跨敤璁惧: {device}")
     belief_source = "tracker_distill" if use_neural_belief else "tracker_only"
 
     run_pomdp_mixed_training(
@@ -1073,380 +1032,6 @@ def train_nasim_pomdp() -> None:
     )
     return
 
-    # 训练循环 - 每个迭代重建环境（与MDP版本一致）
-    # 但使用固定num_hosts避免obs_dim变化导致网络维度不匹配
-    ENV_BASE_SEED = 12345  # 与 MDP 版本统一，便于逐迭代对比
-    for it in range(1, total_iters + 1):
-        # Per-iteration环境重建，实现domain randomization
-        env_seed = ENV_BASE_SEED + (it - 1)
-        if enable_multipath:
-            print(f"[POMDP] 创建 POMDP Multi-path 环境 (迭代 {it})...")
-            env = make_random_nasim_pomdp_multipath_env(
-                num_hosts=fixed_num_hosts,  # 固定以确保obs_dim一致
-                num_services=3,
-                step_limit=200,
-                history_window=16,
-                enable_multi_path=True,
-                seed=env_seed,
-            )
-        else:
-            print(f"[POMDP] 创建 POMDP 基础环境 (迭代 {it})...")
-            env = make_random_nasim_pomdp_env(
-                num_hosts=fixed_num_hosts,  # 固定以确保obs_dim一致
-                num_services=3,
-                step_limit=200,
-                history_window=16,
-                seed=env_seed,
-            )
-
-        # 首次迭代时初始化Agent
-        if agent is None:
-            obs, info = env.reset()
-            obs_dim = obs.shape[0]
-            n_actions = env.action_space.n
-            goal_subnets = info.get("goal_subnets", set())
-            print(f"[POMDP-{algo_name}] 观测维度={obs_dim}, 动作数={n_actions}")
-
-            # 创建 Agent
-            device = "cuda" if torch.cuda.is_available() else "cpu"
-
-            if use_ppo_lagrangian:
-                # PPO-Lagrangian 配置 (带信念) - 与MDP版本统一超参数
-                cfg = POMDPPPOLagrangianConfig(
-                    obs_dim=obs_dim,
-                    n_actions=n_actions,
-                    belief_dim=16,
-                    use_neural_belief=use_neural_belief,
-                    device=device,
-                    gamma=0.99,
-                    lam=0.95,
-                    clip_ratio=0.2,
-                    actor_lr=3e-4,
-                    critic_lr=1e-3,
-                    train_pi_iters=80,
-                    train_v_iters=80,
-                    target_kl=0.01,
-                    entropy_coef=0.01,
-                    cost_limit=0.50,  # 与MDP统一
-                    cost_weight=42.0,  # 与MDP统一
-                    value_coef=0.5,
-                    use_constraint=True,
-                    lambda_lr=0.002,
-                    lambda_init=0.0,
-                )
-                cfg.cost_limit = 0.48
-                cfg.cost_weight = 55.0
-                cfg.lambda_lr = 0.004
-                cfg.lambda_init = 0.02
-                agent = POMDPPPOLagrangianAgent(cfg)
-            else:
-                # PAPD / PPO 配置 - 与MDP版本统一超参数
-                cfg = POMDPConfig(
-                    obs_dim=obs_dim,
-                    n_actions=n_actions,
-                    belief_dim=16,
-                    use_neural_belief=use_neural_belief,
-                    device=device,
-                    gamma=0.99,
-                    lam=0.95,
-                    clip_ratio=0.2,
-                    actor_lr=3e-4,
-                    critic_lr=1e-3,
-                    train_pi_iters=80,
-                    train_v_iters=80,
-                    target_kl=0.01,
-                    entropy_coef=0.01,
-                    cost_limit=0.50,  # 与MDP统一
-                    cost_weight=42.0,  # 与MDP统一
-                    value_coef=0.5,
-                    use_constraint=use_constraint,
-                    use_invlin=True,
-                    invlin_H1=5e-4,  # 与MDP统一
-                    invlin_H2=4.0,  # 与MDP统一
-                    pid_Kp=0.12,  # 与MDP统一
-                    pid_Ki=0.006,  # 与MDP统一
-                    pid_Kd=0.04,  # 与MDP统一
-                )
-                cfg.cost_limit = 0.48
-                cfg.cost_weight = 55.0
-                cfg.lambda_init = 0.02
-                cfg.invlin_H1 = 8e-4
-                cfg.invlin_H2 = 2.5
-                cfg.pid_Kp = 0.18
-                cfg.pid_Ki = 0.010
-                cfg.pid_Kd = 0.03
-                agent = POMDPAgent(cfg)
-
-            # 从 checkpoint 恢复训练
-            if resume_from_ckpt is not None:
-                loaded = _load_checkpoint(resume_from_ckpt, agent)
-                if loaded:
-                    # 从 checkpoint 文件名提取迭代号
-                    import re
-                    match = re.search(r'iter_(\d+)', resume_from_ckpt)
-                    if match:
-                        resume_iter = int(match.group(1))
-                        print(f"  [恢复] 将从迭代 {resume_iter} 继续训练")
-
-        # Checkpoint 选择
-        if it == 1:
-            recent_selection_records: List[Dict[str, Any]] = []
-            selection_window = 5  # 与 MDP 版本统一
-            best_success_record: Dict[str, Any] | None = None
-            best_risk_record: Dict[str, Any] | None = None
-
-        base_env = get_base_env(env)
-
-        # 拓扑信息
-        num_subnets = 0
-        num_hosts = 0
-        subnet_hosts: List[int] = []
-        goal_hosts: set = set()
-        final_goal_hosts: set = set()
-        final_goal_subnets: set = set()
-        public_subnets: set = set()
-        internal_subnets: set = set()
-
-        try:
-            topo = env.get_topology()
-            num_subnets = topo.get("num_subnets", 0)
-            num_hosts = topo.get("num_hosts", 0)
-            subnet_hosts = [len(v) for v in topo.get("subnet_hosts", {}).values()]
-            goal_hosts = topo.get("goal_hosts", set())
-            goal_subnets = topo.get("goal_subnets", set())
-            public_subnets = {s for s in range(num_subnets) if s == 0}
-            internal_subnets = {s for s in range(1, num_subnets) if s not in goal_hosts}
-
-            # 计算最终目标子网（深度最大的目标子网）- 与MDP版本统一
-            if base_env is not None:
-                network = getattr(base_env, "network", None)
-                if network is not None:
-                    try:
-                        depths = network.get_subnet_depths()
-                        final_goal_hosts, final_goal_subnets = derive_mdp_final_goal_targets(
-                            set(goal_hosts),
-                            set(goal_subnets),
-                            depths,
-                        )
-                    except Exception:
-                        final_goal_subnets = goal_subnets
-                        final_goal_hosts = goal_hosts
-                else:
-                    final_goal_subnets = goal_subnets
-                    final_goal_hosts = goal_hosts
-            else:
-                final_goal_subnets = goal_subnets
-                final_goal_hosts = goal_hosts
-        except Exception:
-            pass
-
-        # 打印模型信息
-        if not printed_model_info:
-            print(f"[{algo_name}] 观测维度={obs_dim}, 动作数={n_actions}")
-            printed_model_info = True
-
-        # 场景信息
-        if it == 1:
-            print(f"[{algo_name}] 场景: 子网数={num_subnets}, 主机={num_hosts}, 敏感目标={sorted(goal_hosts)}")
-
-        # 自适应 Cost Limit
-        if use_constraint and base_env is not None:
-            network = getattr(base_env, "network", None)
-            if network is not None:
-                try:
-                    depths = network.get_subnet_depths()
-                    if depths is not None and final_goal_subnets:
-                        max_goal_depth = max(float(depths[s]) for s in final_goal_subnets)
-                        adaptive_limit = get_adaptive_cost_limit(max_goal_depth)
-                        agent.set_cost_limit(adaptive_limit)
-                except Exception:
-                    pass
-
-        # 收集轨迹
-        traj, ep_stats, stats = collect_trajectory(
-            env, agent, steps_per_iter, goal_subnets, final_goal_hosts, final_goal_subnets
-        )
-
-        # 更新 Agent
-        update_stats = agent.update(traj)
-
-        mean_rew = float(traj["rew"].mean()) if traj["rew"].size > 0 else 0.0
-        mean_cost = float(traj["cost"].mean()) if traj["cost"].size > 0 else 0.0
-        steps = traj["obs"].shape[0]
-        eta_actor = update_stats.get("eta_actor", 0.0)
-
-        # 计算成功率
-        strict_succ_ratio = stats.get("goal_rate", 0.0)
-
-        # 信念指标
-        belief_detection = stats.get("mean_belief_detection", 0.0)
-        belief_honeypot = stats.get("mean_belief_honeypot", 0.0)
-        belief_uncertainty = stats.get("mean_belief_uncertainty", 0.0)
-        belief_stability = stats.get("mean_belief_stability", 0.5)
-        belief_volatility = stats.get("mean_belief_volatility", 0.0)
-
-        # 攻击方式统计 (与MDP版本统一)
-        direct_ratio = 0.0
-        stealth_ratio = 0.0
-        multistep_ratio = 0.0
-        avg_steps_per_ep = 0.0
-        avg_ep_reward = 0.0
-        avg_first_step = 0.0
-        if ep_stats:
-            num_ep = len(ep_stats)
-            total_methods = {"direct": 0, "stealth": 0, "multistep": 0, "standard": 0}
-            total_steps = 0
-            total_reward = 0.0
-            first_steps = []
-            for ep in ep_stats:
-                total_steps += ep.get("steps", 0)
-                total_reward += ep.get("reward", 0.0)
-                methods = ep.get("attack_methods", {})
-                for method, count in methods.items():
-                    if method in total_methods:
-                        total_methods[method] += count
-                if ep.get("strict_success") and ep.get("path_events"):
-                    first_steps.append(ep["path_events"][0][0])
-            total_attacks = sum(total_methods.values())
-            if total_attacks > 0:
-                direct_ratio = total_methods["direct"] / total_attacks
-                stealth_ratio = total_methods["stealth"] / total_attacks
-                multistep_ratio = total_methods["multistep"] / total_attacks
-            avg_steps_per_ep = total_steps / num_ep if num_ep > 0 else 0.0
-            avg_ep_reward = total_reward / num_ep if num_ep > 0 else 0.0
-            if first_steps:
-                avg_first_step = sum(first_steps) / len(first_steps)
-
-        # 主日志输出 (每次迭代)
-        # 构造场景摘要
-        scenario_brief = f"子网={num_subnets}, 敏感={len(goal_hosts)}, 终点={sorted(final_goal_hosts)}"
-
-        # 统一的超参数对比输出
-        if algo_name == "POMDP-PPO":
-            # 纯 PPO 模式
-            print(
-                f"[PPO] iter={it:3d} | {scenario_brief} | "
-                f"R={mean_rew:.2f} | C={mean_cost:.3f} | succ={strict_succ_ratio:.2%} | "
-                f"steps/ep={avg_steps_per_ep:.1f}"
-            )
-            print(
-                f"     [信念] det={belief_detection:.2f}, hp={belief_honeypot:.2f}, "
-                f"unc={belief_uncertainty:.2f}, stab={belief_stability:.2f}"
-            )
-        elif algo_name == "POMDP-PPO-Lagrangian":
-            lam = update_stats.get('lambda', 0.0)
-            cost_lim = update_stats.get('cost_limit', cfg.cost_limit)
-            print(
-                f"[PPO-L] iter={it:3d} | {scenario_brief} | "
-                f"R={mean_rew:.2f} | C={mean_cost:.3f}/{cost_lim:.3f} | succ={strict_succ_ratio:.2%} | "
-                f"λ={lam:.3f} | steps/ep={avg_steps_per_ep:.1f}"
-            )
-            print(
-                f"     [信念] det={belief_detection:.2f}, hp={belief_honeypot:.2f}, "
-                f"unc={belief_uncertainty:.2f}, stab={belief_stability:.2f}"
-            )
-        else:
-            # PAPD 模式
-            lam = update_stats.get('lambda', 0.0)
-            cost_lim = update_stats.get('cost_limit', cfg.cost_limit)
-            eta_relation = _format_eta_relation(agent, eta_actor)
-            print(
-                f"[PAPD] iter={it:3d} | {scenario_brief} | "
-                f"R={mean_rew:.2f} | C={mean_cost:.3f}/{cost_lim:.3f} | succ={strict_succ_ratio:.2%} | "
-                f"λ={lam:.3f} | {eta_relation} | steps/ep={avg_steps_per_ep:.1f}"
-            )
-            print(
-                f"     [信念] det={belief_detection:.2f}, hp={belief_honeypot:.2f}, "
-                f"unc={belief_uncertainty:.2f}, stab={belief_stability:.2f}"
-            )
-
-        # 攻击方式统计 (每次迭代)
-        if enable_multipath:
-            print(
-                f"     [攻击] direct={direct_ratio:.1%}, stealth={stealth_ratio:.1%}, "
-                f"multistep={multistep_ratio:.1%}"
-            )
-
-        # 成功路径示例 (首次成功时)
-        if it == 1 or (ep_stats and any(ep.get("strict_success") for ep in ep_stats)):
-            success_eps = [e for e in ep_stats if e.get("strict_success") and e.get("path_events")]
-            if success_eps:
-                def first_step_of(ep):
-                    events = ep.get("path_events", [])
-                    return events[0][0] if events else 999
-                ep0 = min(success_eps, key=first_step_of)
-                summary = _format_example_path_summary(ep0, final_goal_hosts)
-                if summary is not None:
-                    print(summary)
-
-        # 写入 CSV
-        try:
-            csv_file.write(
-                f"{it},{mean_rew:.6f},{mean_cost:.6f},"
-                f"{update_stats['J_cost']:.6f},{update_stats['J_reward']:.6f},"
-                f"{update_stats['lambda']:.6f},{eta_actor:.6f},"
-                f"{steps:.6f},{strict_succ_ratio:.6f},"
-                f"{belief_detection:.6f},{belief_honeypot:.6f},{belief_uncertainty:.6f},"
-                f"{belief_stability:.6f},{belief_volatility:.6f},"
-                f"{direct_ratio:.6f},{stealth_ratio:.6f},{multistep_ratio:.6f}\n"
-            )
-            csv_file.flush()
-        except Exception:
-            pass
-
-        # Checkpoint 保存
-        if ckpt_interval > 0 and it % ckpt_interval == 0:
-            ckpt_path = os.path.join(ckpt_dir, f"{algo_name.lower()}_iter_{it:05d}.pt")
-            ckpt = _build_checkpoint(agent, algo_name=algo_name)
-            try:
-                torch.save(ckpt, ckpt_path)
-                print(f"  ✓ 已保存 checkpoint: {ckpt_path}")
-            except Exception as e:
-                print(f"  ✗ 保存 checkpoint 失败: {e}")
-
-        # 最佳模型选择
-        if ckpt_interval > 0:
-            recent_selection_records.append(
-                _build_selection_candidate(
-                    iteration=it,
-                    mean_cost=mean_cost,
-                    mean_rew=mean_rew,
-                    avg_steps=steps,
-                    success_rate=strict_succ_ratio,
-                    direct_ratio=direct_ratio,
-                    stealth_ratio=stealth_ratio,
-                    multistep_ratio=multistep_ratio,
-                )
-            )
-            if len(recent_selection_records) > selection_window:
-                recent_selection_records.pop(0)
-
-            candidate = summarize_recent_records(recent_selection_records)
-            candidate["iter"] = float(it)
-
-            if should_update_best_success(candidate, best_success_record):
-                best_success_record = dict(candidate)
-                best_success_path = os.path.join(ckpt_dir, "best_success.pt")
-                try:
-                    torch.save(_build_checkpoint(agent, selection_metrics=dict(candidate), best_kind="best_success", algo_name=algo_name), best_success_path)
-                    print(f"  ★ 最佳成功率模型: iter={it}, succ={candidate['success_rate']:.2f}")
-                except Exception as e:
-                    pass
-
-            best_success_rate = best_success_record["success_rate"] if best_success_record else candidate["success_rate"]
-            success_floor = risk_success_floor(best_success_rate)
-            if should_update_best_risk(candidate, best_risk_record, success_floor):
-                best_risk_record = dict(candidate)
-                best_risk_path = os.path.join(ckpt_dir, "best_risk.pt")
-                try:
-                    torch.save(_build_checkpoint(agent, selection_metrics={**candidate, "success_floor": float(success_floor)}, best_kind="best_risk", algo_name=algo_name), best_risk_path)
-                    print(f"  ★ 最佳风险模型: iter={it}, succ={candidate['success_rate']:.2f}, cost={candidate['risk_proxy']:.3f}")
-                except Exception as e:
-                    pass
-
-    csv_file.close()
-    print("[POMDP] 训练完成!")
-
-
 if __name__ == "__main__":
     train_nasim_pomdp()
+

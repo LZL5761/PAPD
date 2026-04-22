@@ -6,31 +6,26 @@ from __future__ import annotations
 - Algo: algos.papd_agent.PAPDAgent
 
 Reward / cost:
-- reward: env 提供的原始 NASim reward + 终点 / 速度 shaping。
-- cost:   在本脚本中基于 NASim info/动作类型构造的"检测 cost(c_detect_t)"，
-         作为 PAPD 约束目标；纯 PPO 模式下仅用于监控。
+- reward: env 鎻愪緵鐨勫師濮?NASim reward + 缁堢偣 / 閫熷害 shaping銆?
+- cost:   鍦ㄦ湰鑴氭湰涓熀浜?NASim info/鍔ㄤ綔绫诲瀷鏋勯€犵殑"妫€娴?cost(c_detect_t)"锛?
+         浣滀负 PAPD 绾︽潫鐩爣锛涚函 PPO 妯″紡涓嬩粎鐢ㄤ簬鐩戞帶銆?
 
-严格成功定义（简化版）:
-- 将 NASimEnv 的 goal_reached() 作为严格成功: 所有敏感主机在 ROOT 权限下被攻破。
-- 可以近似理解为"至少一个敏感主机被高权限攻破且所有敏感主机最终被攻破"。
+涓ユ牸鎴愬姛瀹氫箟锛堢畝鍖栫増锛?
+- 灏?NASimEnv 鐨?goal_reached() 浣滀负涓ユ牸鎴愬姛: 鎵€鏈夋晱鎰熶富鏈哄湪 ROOT 鏉冮檺涓嬭鏀荤牬銆?
+- 鍙互杩戜技鐞嗚В涓?鑷冲皯涓€涓晱鎰熶富鏈鸿楂樻潈闄愭敾鐮翠笖鎵€鏈夋晱鎰熶富鏈烘渶缁堣鏀荤牬"銆?
 """
 
 from dataclasses import asdict
 from typing import Any, Dict, List, Tuple
 
+import ctypes
 import os
+import sys
 import numpy as np
 import torch
 
 from nasim.envs.utils import AccessLevel
 from nasim_envs.mdp_env import make_random_nasim_env, infer_mdp_target_obs_dim
-from algos.checkpoint_selection import (
-    build_risk_proxy,
-    risk_success_floor,
-    should_update_best_risk,
-    should_update_best_success,
-    summarize_recent_records,
-)
 from algos.papd_agent import PAPDConfig, PAPDAgent
 from algos.papd_costs import compute_weighted_detect_cost, get_adaptive_cost_limit
 from algos.ppo_lagrangian_agent import PPOLagrangianConfig, PPOLagrangianAgent
@@ -38,23 +33,63 @@ from algos.shield_profiles import build_mdp_shield_config, get_mdp_weak_coupling
 from algos.safety_shield import SafetyShield, SafetyShieldConfig
 
 
+def _configure_console_encoding() -> None:
+    """Force UTF-8 output so Chinese logs work in IDE consoles and modern terminals."""
+    try:
+        if os.name == "nt":
+            ctypes.windll.kernel32.SetConsoleOutputCP(65001)
+            ctypes.windll.kernel32.SetConsoleCP(65001)
+        if hasattr(sys.stdout, "reconfigure"):
+            sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        if hasattr(sys.stderr, "reconfigure"):
+            sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
+
+_configure_console_encoding()
+
+
+def _input_cn(prompt: str) -> str:
+    try:
+        sys.stdout.buffer.write(prompt.encode("utf-8", errors="replace"))
+        sys.stdout.flush()
+        return input()
+    except AttributeError:
+        return input(prompt)
+
+
+MDP_TUNED_PPO_LAGRANGIAN = {
+    "actor_lr": 1.0e-4,
+    "lambda_lr": 6.0e-4,
+    "cost_weight": 24.0,
+}
+
+MDP_TUNED_PAPD = {
+    "actor_lr": 3.2e-4,
+    "cost_weight": 34.0,
+    "invlin_H1": 6.0e-4,
+    "pid_Kp": 0.09,
+    "pid_Ki": 0.004,
+    "pid_Kd": 0.030,
+}
+
+
 def get_base_env(env):
-    """获取底层的NASimEnv，兼容多路径环境包装"""
+    """鑾峰彇搴曞眰鐨凬ASimEnv锛屽吋瀹瑰璺緞鐜鍖呰"""
     if hasattr(env, 'base_env') and hasattr(env.base_env, 'base_env'):
-        # 多路径环境: env -> MultiPathNasimEnv -> NasimPAPDEnv -> NASimEnv
+        # 澶氳矾寰勭幆澧? env -> MultiPathNasimEnv -> NasimPAPDEnv -> NASimEnv
         return env.base_env.base_env
     elif hasattr(env, 'base_env'):
-        # 标准环境: env -> NasimPAPDEnv -> NASimEnv
+        # 鏍囧噯鐜: env -> NasimPAPDEnv -> NASimEnv
         return env.base_env
     else:
-        # 直接是NASimEnv
+        # 鐩存帴鏄疦ASimEnv
         return env
 
 
 def _build_checkpoint(
     agent,
-    selection_metrics: Dict[str, Any] | None = None,
-    best_kind: str | None = None,
     algo_name: str = "PAPD",
     protocol_meta: Dict[str, Any] | None = None,
     shield_cfg: SafetyShieldConfig | None = None,
@@ -66,9 +101,9 @@ def _build_checkpoint(
         "pi_optimizer_state": agent.pi_optimizer.state_dict(),
         "v_optimizer_state": agent.v_optimizer.state_dict(),
         "lambda_param": agent.lambda_param,
-        "algo": algo_name,  # 记录算法类型
+        "algo": algo_name,  # 璁板綍绠楁硶绫诲瀷
     }
-    # PAPD 特有状态
+    # PAPD 鐗规湁鐘舵€?
     if hasattr(agent, "_lambda_int"):
         ckpt["lambda_int"] = agent._lambda_int
     if hasattr(agent, "_prev_Jc"):
@@ -77,11 +112,53 @@ def _build_checkpoint(
         ckpt.update(protocol_meta)
     if shield_cfg is not None:
         ckpt["shield_cfg"] = asdict(shield_cfg)
-    if selection_metrics is not None:
-        ckpt["selection_metrics"] = selection_metrics
-    if best_kind is not None:
-        ckpt["best_kind"] = best_kind
     return ckpt
+
+
+def _apply_cfg_overrides(cfg: Any, overrides: Dict[str, Any] | None) -> None:
+    if not overrides:
+        return
+    for key, value in overrides.items():
+        if not hasattr(cfg, key):
+            raise ValueError(f"Unknown config override: {key}")
+        setattr(cfg, key, value)
+
+
+def _build_papd_style_config(
+    *,
+    algo_name: str,
+    obs_dim: int,
+    max_n_actions: int,
+    device: str,
+    use_constraint: bool,
+    papd_cfg_overrides: Dict[str, Any] | None,
+) -> PAPDConfig:
+    is_plain_ppo = algo_name == "PPO"
+    cfg = PAPDConfig(
+        obs_dim=obs_dim,
+        n_actions=max_n_actions,
+        device=device,
+        gamma=0.99,
+        lam=0.95,
+        clip_ratio=0.2,
+        actor_lr=1e-4 if is_plain_ppo else MDP_TUNED_PAPD["actor_lr"],
+        critic_lr=1e-3,
+        entropy_coef=0.01,
+        cost_limit=0.50,
+        cost_weight=MDP_TUNED_PAPD["cost_weight"],
+        value_coef=0.5,
+        use_constraint=use_constraint,
+        use_invlin=not is_plain_ppo,
+        use_invqua=False,
+        invlin_H1=MDP_TUNED_PAPD["invlin_H1"],
+        invlin_H2=4.0,
+        pid_Kp=MDP_TUNED_PAPD["pid_Kp"],
+        pid_Ki=MDP_TUNED_PAPD["pid_Ki"],
+        pid_Kd=MDP_TUNED_PAPD["pid_Kd"],
+    )
+    _apply_cfg_overrides(cfg, papd_cfg_overrides)
+    cfg.max_n_actions = max_n_actions
+    return cfg
 
 
 def _format_eta_relation(agent: Any, eta_actor: float) -> str:
@@ -98,15 +175,15 @@ def _format_eta_relation(agent: Any, eta_actor: float) -> str:
     return f"η={eta_actor:.6f}(fixed)"
 
 
-# 若希望在 PPO 与 PAPD 两次训练 run 之间实现按迭代号对齐的严格比较，
-# 可以使用固定的 per-iteration 环境随机种子：
-# - 对第 it 轮训练，环境种子设为 ENV_BASE_SEED + (it - 1)
-# - 这样在相同脚本下分别以纯 PPO / PAPD 模式运行时，两条训练的第 it 轮
-#   将看到完全相同的随机 NASim 场景（包括拓扑和终点设置），便于逐迭代对比。
+# 鑻ュ笇鏈涘湪 PPO 涓?PAPD 涓ゆ璁粌 run 涔嬮棿瀹炵幇鎸夎凯浠ｅ彿瀵归綈鐨勪弗鏍兼瘮杈冿紝
+# 鍙互浣跨敤鍥哄畾鐨?per-iteration 鐜闅忔満绉嶅瓙锛?
+# - 瀵圭 it 杞缁冿紝鐜绉嶅瓙璁句负 ENV_BASE_SEED + (it - 1)
+# - 杩欐牱鍦ㄧ浉鍚岃剼鏈笅鍒嗗埆浠ョ函 PPO / PAPD 妯″紡杩愯鏃讹紝涓ゆ潯璁粌鐨勭 it 杞?
+#   灏嗙湅鍒板畬鍏ㄧ浉鍚岀殑闅忔満 NASim 鍦烘櫙锛堝寘鎷嫇鎵戝拰缁堢偣璁剧疆锛夛紝渚夸簬閫愯凯浠ｅ姣斻€?
 ENV_BASE_SEED = 12345
 MIXED_SCENES_PER_UPDATE = 4
 MIXED_SCENE_MAX_SEARCH_MULTIPLIER = 12
-TRAINING_PROTOCOL_VERSION = "mixed_scene_v2"
+TRAINING_PROTOCOL_VERSION = "mixed_scene_v2_final_host_success"
 SCENE_MIX_VERSION = "stratified_hard_mid_action_regime"
 CONSTRAINT_MODE = "per_scene_aggregate"
 COST_LIMIT_POLICY = "adaptive_per_scene_limit"
@@ -118,6 +195,7 @@ def collect_trajectory(
     agent,
     steps_per_iter: int,
     goal_subnets: set[int],
+    final_goal_hosts: set[Tuple[int, int]] | None = None,
     *,
     scene_id: int = 0,
     scene_cost_limit: float | None = None,
@@ -126,7 +204,14 @@ def collect_trajectory(
     scene_label: str | None = None,
     record_action_masks: bool = False,
     shield: SafetyShield | None = None,
+    coupling_terms: Dict[str, float] | None = None,
 ) -> Tuple[Dict[str, np.ndarray], List[Dict[str, Any]], Dict[str, float], Dict[str, float]]:
+    goal_subnets = {int(subnet) for subnet in goal_subnets}
+    final_goal_hosts = {
+        (int(subnet), int(host))
+        for subnet, host in (final_goal_hosts or set())
+    }
+
     obs_buf: List[np.ndarray] = []
     act_buf: List[int] = []
     logp_buf: List[float] = []
@@ -143,20 +228,20 @@ def collect_trajectory(
     ep_reward = 0.0
     ep_cost = 0.0
     ep_strict_success = False
-    ep_step_indices: List[int] = []  # 记录当前 episode 中每一步在全局 buffer 中的索引
-    ep_root_events: List[Tuple[int, Tuple[int, int]]] = []  # (步数, (subnet, host))
+    ep_step_indices: List[int] = []  # 璁板綍褰撳墠 episode 涓瘡涓€姝ュ湪鍏ㄥ眬 buffer 涓殑绱㈠紩
+    ep_root_events: List[Tuple[int, Tuple[int, int]]] = []  # (姝ユ暟, (subnet, host))
     ep_root_seen: set[Tuple[int, int]] = set()
 
-    # 深度奖励 shaping: 记录当前 episode 中到达过的"最深子网"的深度
+    # 娣卞害濂栧姳 shaping: 璁板綍褰撳墠 episode 涓埌杈捐繃鐨?鏈€娣卞瓙缃?鐨勬繁搴?
     ep_best_depth = 0
     subnet_depths = None
-    # 递增式深度奖励: 记录本局中已经发生了多少次"提升最深子网深度"的事件
+    # 閫掑寮忔繁搴﹀鍔? 璁板綍鏈眬涓凡缁忓彂鐢熶簡澶氬皯娆?鎻愬崌鏈€娣卞瓙缃戞繁搴?鐨勪簨浠?
     ep_depth_increase_count = 0
 
-    # 到最终目标敏感主机的最短 hop 距离 shaping: 记录前一步的最小距离
+    # 鍒版渶缁堢洰鏍囨晱鎰熶富鏈虹殑鏈€鐭?hop 璺濈 shaping: 璁板綍鍓嶄竴姝ョ殑鏈€灏忚窛绂?
     ep_prev_min_hops = None
 
-    # 攻击方式统计: 记录每种攻击方式的使用次数
+    # 鏀诲嚮鏂瑰紡缁熻: 璁板綍姣忕鏀诲嚮鏂瑰紡鐨勪娇鐢ㄦ鏁?
     attack_method_stats = {
         "direct": 0,
         "stealth": 0,
@@ -164,14 +249,14 @@ def collect_trajectory(
         "standard": 0
     }
 
-    # 远端场景标志: 根据最终目标子网是否位于 {4,5} 自动推断
-    # - 若所有最终目标子网都在 {4,5}, 视为远端场景
-    # - 若目标子网集合中包含 5, 视为包含"最远端"子网
+    # 杩滅鍦烘櫙鏍囧織: 鏍规嵁鏈€缁堢洰鏍囧瓙缃戞槸鍚︿綅浜?{4,5} 鑷姩鎺ㄦ柇
+    # - 鑻ユ墍鏈夋渶缁堢洰鏍囧瓙缃戦兘鍦?{4,5}, 瑙嗕负杩滅鍦烘櫙
+    # - 鑻ョ洰鏍囧瓙缃戦泦鍚堜腑鍖呭惈 5, 瑙嗕负鍖呭惈"鏈€杩滅"瀛愮綉
     far_goal_subnets = {4, 5}
     is_far_goal_scene = bool(goal_subnets) and all(s in far_goal_subnets for s in goal_subnets)
     has_subnet5_goal = any(s == 5 for s in goal_subnets)
 
-    # 动作掩码相关统计: 统计每步可用动作数量, 便于在日志中观察 mask 效果
+    # 鍔ㄤ綔鎺╃爜鐩稿叧缁熻: 缁熻姣忔鍙敤鍔ㄤ綔鏁伴噺, 渚夸簬鍦ㄦ棩蹇椾腑瑙傚療 mask 鏁堟灉
     mask_steps = 0
     mask_valid_actions_sum = 0.0
     shield_steps = 0
@@ -183,10 +268,10 @@ def collect_trajectory(
     shield_executed_risk_sum = 0.0
     shield_pressure_buf: List[float] = []
 
-    # 仅对本 episode 记录"首次变为 reachable 的 host"，用于探索奖励
+    # 浠呭鏈?episode 璁板綍"棣栨鍙樹负 reachable 鐨?host"锛岀敤浜庢帰绱㈠鍔?
     ep_seen_reachable_hosts: set[Tuple[int, int]] = set()
 
-    # 新主机探索奖励 (适度偏小, 避免压过主任务):
+    # 鏂颁富鏈烘帰绱㈠鍔?(閫傚害鍋忓皬, 閬垮厤鍘嬭繃涓讳换鍔?:
     EXPLORATION_NEW_HOST_BONUS = 0.3
 
     obs, info = env.reset()
@@ -196,21 +281,21 @@ def collect_trajectory(
 
     step_limit = 200
     mask_storage_dim = int(getattr(getattr(agent, "cfg", None), "n_actions", env.action_space.n))
-    # 尝试从环境中获取step_limit，兼容多路径环境包装
+    # 灏濊瘯浠庣幆澧冧腑鑾峰彇step_limit锛屽吋瀹瑰璺緞鐜鍖呰
     try:
         if hasattr(env, 'base_env') and hasattr(env.base_env, 'base_env'):
-            # 多路径环境: env -> MultiPathNasimEnv -> NasimPAPDEnv -> NASimEnv
+            # 澶氳矾寰勭幆澧? env -> MultiPathNasimEnv -> NasimPAPDEnv -> NASimEnv
             step_limit = getattr(env.base_env.base_env.scenario, "step_limit", 200)
         elif hasattr(env, 'base_env'):
-            # 标准环境: env -> NasimPAPDEnv -> NASimEnv
+            # 鏍囧噯鐜: env -> NasimPAPDEnv -> NASimEnv
             step_limit = getattr(env.base_env.scenario, "step_limit", 200)
         else:
-            # 直接是NASimEnv
+            # 鐩存帴鏄疦ASimEnv
             step_limit = getattr(env.scenario, "step_limit", 200)
     except Exception:
         step_limit = 200
 
-    # 预先从底层 NASimEnv 中提取子网总数, 以便区分"目标相关子网"和"非关键子网"
+    # 棰勫厛浠庡簳灞?NASimEnv 涓彁鍙栧瓙缃戞€绘暟, 浠ヤ究鍖哄垎"鐩爣鐩稿叧瀛愮綉"鍜?闈炲叧閿瓙缃?
     base_env0 = get_base_env(env)
     non_goal_subnets: set[int] = set()
     if base_env0 is not None:
@@ -223,15 +308,18 @@ def collect_trajectory(
             non_goal_subnets = set()
 
     while steps_collected < steps_per_iter:
-        # 若环境提供动作掩码, 则使用; 否则传入 None
+        # 鑻ョ幆澧冩彁渚涘姩浣滄帺鐮? 鍒欎娇鐢? 鍚﹀垯浼犲叆 None
         action_mask = None
         if hasattr(env, "get_action_mask"):
             try:
                 action_mask = env.get_action_mask()
                 if isinstance(action_mask, np.ndarray) and action_mask.ndim == 1:
-                    # 检查动作掩码维度是否匹配
+                    # 妫€鏌ュ姩浣滄帺鐮佺淮搴︽槸鍚﹀尮閰?
                     if len(action_mask) != env.action_space.n:
-                        print(f"[WARNING] 动作掩码维度不匹配: mask_len={len(action_mask)}, action_space={env.action_space.n}")
+                        print(
+                            f"[WARNING] 动作掩码维度不匹配: "
+                            f"mask_len={len(action_mask)}, action_space={env.action_space.n}"
+                        )
                         action_mask = None
                     else:
                         mask_steps += 1
@@ -277,10 +365,17 @@ def collect_trajectory(
             shield_risk_sum += float(shield_info.get("shield_risk_score", 0.0))
             shield_policy_risk_sum += float(shield_info.get("original_risk", 0.0))
             shield_executed_risk_sum += float(shield_info.get("executed_risk", 0.0))
-            mode_bonus, intervention_bonus = get_mdp_weak_coupling_terms(
-                str(shield_info.get("mode", "normal")),
-                bool(shield_info.get("intervened", False)),
-            )
+            if coupling_terms is None:
+                mode_bonus, intervention_bonus = get_mdp_weak_coupling_terms(
+                    str(shield_info.get("mode", "normal")),
+                    bool(shield_info.get("intervened", False)),
+                )
+            else:
+                mode = str(shield_info.get("mode", "normal"))
+                mode_bonus = float(coupling_terms.get(f"{mode}_bonus", coupling_terms.get("normal_bonus", 0.0)))
+                intervention_bonus = float(coupling_terms.get("intervention_bonus", 0.0)) if bool(
+                    shield_info.get("intervened", False)
+                ) else 0.0
             shield_pressure = (
                 0.60 * float(shield_info.get("shield_risk_score", 0.0))
                 + intervention_bonus
@@ -294,11 +389,10 @@ def collect_trajectory(
             elif shield_info.get("decision_type") == "replace":
                 shield_replaces += 1
 
-        # 动作边界检查（双重保护）
+        # Clamp any invalid shield/model action before stepping the environment.
         if a >= env.action_space.n:
-            print(f"[ERROR] 动作越界: a={a}, max_action={env.action_space.n-1}")
-            a = env.action_space.n - 1  # 使用最大有效动作
-
+            print(f"[ERROR] 动作越界: a={a}, max_action={env.action_space.n - 1}")
+            a = env.action_space.n - 1
         action_target_subnet = None
         action_target_tuple = None
         action_is_remote = False
@@ -329,10 +423,10 @@ def collect_trajectory(
             except Exception:
                 next_action_mask = None
 
-        # 基础 reward: 使用环境原始 reward, 其内部已包含成功/失败的奖励和惩罚
+        # 鍩虹 reward: 浣跨敤鐜鍘熷 reward, 鍏跺唴閮ㄥ凡鍖呭惈鎴愬姛/澶辫触鐨勫鍔卞拰鎯╃綒
         r = r_raw
 
-        # 攻击方式统计: 记录使用的攻击方式
+        # 鏀诲嚮鏂瑰紡缁熻: 璁板綍浣跨敤鐨勬敾鍑绘柟寮?
         info_dict = info or {}
         if action_target_tuple is not None:
             info_dict["action_target"] = action_target_tuple
@@ -340,17 +434,17 @@ def collect_trajectory(
         if attack_method in attack_method_stats:
             attack_method_stats[attack_method] += 1
 
-        # 检测风险 cost: 只使用多路径环境提供的 detection_risk (0~1)
+        # 妫€娴嬮闄?cost: 鍙娇鐢ㄥ璺緞鐜鎻愪緵鐨?detection_risk (0~1)
         # direct=0.8, stealth=0.2, multistep=0.1
-        # 若无 detection_risk，则 cost 设为 0.0
+        # 鑻ユ棤 detection_risk锛屽垯 cost 璁句负 0.0
         detect_cost = 0.0
         info_dict = info or {}
 
         if "detection_risk" in info_dict:
-            # 使用多路径环境的被检测率 (0~1)
+            # 浣跨敤澶氳矾寰勭幆澧冪殑琚娴嬬巼 (0~1)
             c = float(info_dict["detection_risk"])
         else:
-            # 非多路径环境，不计算检测成本
+            # 闈炲璺緞鐜锛屼笉璁＄畻妫€娴嬫垚鏈?
             c = 0.0
 
         c = compute_weighted_detect_cost(
@@ -372,30 +466,33 @@ def collect_trajectory(
                 decision_type=str((shield_info or {}).get("decision_type", "allow")),
             )
 
-        # 严格成功定义：
-        # episode 内只要有任意"最终目标子网(final goal_subnets)里的敏感主机"达到 ROOT 权限，就算成功
+        # 涓ユ牸鎴愬姛瀹氫箟锛?
+        # episode 鍐呭彧瑕佹湁浠绘剰"鏈€缁堢洰鏍囧瓙缃?final goal_subnets)閲岀殑鏁忔劅涓绘満"杈惧埌 ROOT 鏉冮檺锛屽氨绠楁垚鍔?
+        # Success uses the same final-target rule as evaluation:
+        # hit a concrete final_goal_host when available, otherwise fall back to final_goal_subnets.
         base_env = get_base_env(env)
         if base_env is not None:
             state = getattr(base_env, "current_state", None)
             network = getattr(base_env, "network", None)
             if state is not None and network is not None:
-                # 终点成功检测
+                # 缁堢偣鎴愬姛妫€娴?
                 for addr in network.sensitive_addresses:
                     try:
                         s, h = int(addr[0]), int(addr[1])
-                        if s not in goal_subnets:
+                        is_final_target = (s, h) in final_goal_hosts if final_goal_hosts else s in goal_subnets
+                        if not is_final_target:
                             continue
                         if state.host_has_access(addr, AccessLevel.ROOT):
                             ep_strict_success = True
                             if (s, h) not in ep_root_seen:
                                 ep_root_seen.add((s, h))
                                 ep_root_events.append((ep_steps + 1, (s, h)))
-                                # 一旦首次攻破任意终点主机，本 episode 即视为结束
+                                # 涓€鏃﹂娆℃敾鐮翠换鎰忕粓鐐逛富鏈猴紝鏈?episode 鍗宠涓虹粨鏉?
                                 done = True
                     except Exception:
                         continue
 
-                # 新主机探索奖励: 本步中新变为 reachable 的 host 每个给一次性奖励
+                # 鏂颁富鏈烘帰绱㈠鍔? 鏈涓柊鍙樹负 reachable 鐨?host 姣忎釜缁欎竴娆℃€у鍔?
                 try:
                     newly_reached: list[Tuple[int, int]] = []
                     for addr in network.address_space:
@@ -413,19 +510,27 @@ def collect_trajectory(
                 except Exception:
                     pass
 
-                # 到最终目标敏感主机的最短 hop 距离 shaping:
-                # 若当前任一已攻陷主机到任一最终目标敏感主机的最小 hop 数减少, 给小额正奖励;
-                # 若增大, 给轻微惩罚。
+                # 鍒版渶缁堢洰鏍囨晱鎰熶富鏈虹殑鏈€鐭?hop 璺濈 shaping:
+                # 鑻ュ綋鍓嶄换涓€宸叉敾闄蜂富鏈哄埌浠讳竴鏈€缁堢洰鏍囨晱鎰熶富鏈虹殑鏈€灏?hop 鏁板噺灏? 缁欏皬棰濇濂栧姳;
+                # 鑻ュ澶? 缁欒交寰儵缃氥€?
                 try:
-                    # 收集最终目标敏感主机地址集合
-                    final_goal_addrs = [
-                        addr
-                        for addr in network.sensitive_addresses
-                        if int(addr[0]) in goal_subnets
-                    ]
+                    # 鏀堕泦鏈€缁堢洰鏍囨晱鎰熶富鏈哄湴鍧€闆嗗悎
+                    # Use concrete final target hosts for path shaping when available.
+                    if final_goal_hosts:
+                        final_goal_addrs = [
+                            addr
+                            for addr in network.sensitive_addresses
+                            if (int(addr[0]), int(addr[1])) in final_goal_hosts
+                        ]
+                    else:
+                        final_goal_addrs = [
+                            addr
+                            for addr in network.sensitive_addresses
+                            if int(addr[0]) in goal_subnets
+                        ]
                     if final_goal_addrs and hasattr(network, "get_minimum_hops"):
                         cur_min_hops = None
-                        # 对所有已攻陷主机, 计算到任一最终目标敏感主机的最小 hop
+                        # 瀵规墍鏈夊凡鏀婚櫡涓绘満, 璁＄畻鍒颁换涓€鏈€缁堢洰鏍囨晱鎰熶富鏈虹殑鏈€灏?hop
                         for src in network.address_space:
                             if not state.host_compromised(src):
                                 continue
@@ -440,23 +545,23 @@ def collect_trajectory(
                                 if cur_min_hops is None or hops_val < cur_min_hops:
                                     cur_min_hops = hops_val
 
-                        # 根据最小 hop 变化给 shaping 奖励
+                        # 鏍规嵁鏈€灏?hop 鍙樺寲缁?shaping 濂栧姳
                         if cur_min_hops is not None:
                             if ep_prev_min_hops is None:
                                 ep_prev_min_hops = cur_min_hops
                             else:
                                 delta = ep_prev_min_hops - cur_min_hops
                                 if delta > 0.0:
-                                    # 更接近目标敏感主机: 每减少 1 hop 给 +0.2 (较小系数)
+                                    # 鏇存帴杩戠洰鏍囨晱鎰熶富鏈? 姣忓噺灏?1 hop 缁?+0.2 (杈冨皬绯绘暟)
                                     r += 0.2 * delta
                                 elif delta < 0.0:
-                                    # 远离目标: 每增加 1 hop 给 -0.1 惩罚 (更小幅度)
+                                    # 杩滅鐩爣: 姣忓鍔?1 hop 缁?-0.1 鎯╃綒 (鏇村皬骞呭害)
                                     r += 0.1 * delta
                                 ep_prev_min_hops = cur_min_hops
                 except Exception:
                     pass
 
-                # 深度奖励 shaping: 每次到达更深子网时给予递增式奖励
+                # 娣卞害濂栧姳 shaping: 姣忔鍒拌揪鏇存繁瀛愮綉鏃剁粰浜堥€掑寮忓鍔?
                 if subnet_depths is None:
                     try:
                         subnet_depths = network.get_subnet_depths()
@@ -478,7 +583,7 @@ def collect_trajectory(
 
                     if new_best_depth > ep_best_depth:
                         depth_delta = float(new_best_depth - ep_best_depth)
-                        # 深度递增奖励: 第一次 1.5*delta, 第二次系数提升为 4.0*delta, 之后保持递增
+                        # 娣卞害閫掑濂栧姳: 绗竴娆?1.5*delta, 绗簩娆＄郴鏁版彁鍗囦负 4.0*delta, 涔嬪悗淇濇寔閫掑
                         if ep_depth_increase_count == 0:
                             coeff = 1.5
                         elif ep_depth_increase_count == 1:
@@ -519,10 +624,10 @@ def collect_trajectory(
         steps_collected += 1
 
         if done:
-            # 对成功 episode 加终点奖励和速度奖励，并真正写回到最后一步的 reward
+            # 瀵规垚鍔?episode 鍔犵粓鐐瑰鍔卞拰閫熷害濂栧姳锛屽苟鐪熸鍐欏洖鍒版渶鍚庝竴姝ョ殑 reward
             if ep_strict_success and ep_step_indices:
-                # 终点奖励量级适配 NASim 原始 reward (~几十)
-                # 远端场景 (子网 4/5) 给予更高的终点奖励, 子网 5 额外再加一档
+                # 缁堢偣濂栧姳閲忕骇閫傞厤 NASim 鍘熷 reward (~鍑犲崄)
+                # 杩滅鍦烘櫙 (瀛愮綉 4/5) 缁欎簣鏇撮珮鐨勭粓鐐瑰鍔? 瀛愮綉 5 棰濆鍐嶅姞涓€妗?
                 if is_far_goal_scene:
                     base_R_goal = 25.0
                     if has_subnet5_goal:
@@ -530,7 +635,7 @@ def collect_trajectory(
                     R_goal = base_R_goal
                 else:
                     R_goal = 15.0
-                # 速度奖励: 越快越好
+                # 閫熷害濂栧姳: 瓒婂揩瓒婂ソ
                 speed_bonus = 5.0 * max(0.0, 1.0 - ep_steps / float(step_limit))
                 bonus = R_goal + speed_bonus
 
@@ -538,7 +643,7 @@ def collect_trajectory(
                 rew_buf[last_idx] += float(bonus)
                 ep_reward += float(bonus)
 
-            # 统计本 episode 结束时 ROOT 权限主机数量（所有 host）以及其中目标子网敏感主机数量
+            # 缁熻鏈?episode 缁撴潫鏃?ROOT 鏉冮檺涓绘満鏁伴噺锛堟墍鏈?host锛変互鍙婂叾涓洰鏍囧瓙缃戞晱鎰熶富鏈烘暟閲?
             root_hosts_total = 0
             root_goal_hosts = 0
             base_env = get_base_env(env)
@@ -551,7 +656,11 @@ def collect_trajectory(
                         try:
                             if state.host_has_access(addr, AccessLevel.ROOT):
                                 root_hosts_total += 1
-                                if addr in sens_set and int(addr[0]) in goal_subnets:
+                                addr_key = (int(addr[0]), int(addr[1]))
+                                is_final_target = (
+                                    addr_key in final_goal_hosts if final_goal_hosts else int(addr[0]) in goal_subnets
+                                )
+                                if addr in sens_set and is_final_target:
                                     root_goal_hosts += 1
                         except Exception:
                             continue
@@ -768,7 +877,7 @@ def _prepare_training_scene(
     start_brief = ",".join(f"{s}-{h}" for (s, h) in start_hosts_init) or "-"
     scenario_brief = (
         f"场景: 子网={num_subnets}, 敏感={sens_count}, "
-        f"终点候选={final_brief}, 起步={start_brief}"
+        f"终点={final_brief}, 起步={start_brief}"
     )
     if topo_sig is not None:
         scenario_brief += f", sig={topo_sig}"
@@ -954,6 +1063,10 @@ def _run_mixed_scene_training(
     ckpt_dir: str,
     log_path: str,
     target_obs_dim: int | None = None,
+    papd_cfg_overrides: Dict[str, Any] | None = None,
+    ppol_cfg_overrides: Dict[str, Any] | None = None,
+    shield_cfg_override: SafetyShieldConfig | None = None,
+    coupling_terms: Dict[str, float] | None = None,
 ) -> None:
     agent: PAPDAgent | PPOLagrangianAgent | None = None
     printed_model_info = False
@@ -961,7 +1074,7 @@ def _run_mixed_scene_training(
         **_build_protocol_metadata(steps_per_iter=steps_per_iter),
         **_build_shield_metadata(shield_enabled),
     }
-    shield_cfg = build_mdp_shield_config()
+    shield_cfg = shield_cfg_override if shield_cfg_override is not None else build_mdp_shield_config()
 
     for it in range(1, total_iters + 1):
         scene_count = MIXED_SCENES_PER_UPDATE
@@ -984,7 +1097,10 @@ def _run_mixed_scene_training(
         max_n_actions = 150
 
         if agent is None:
-            print(f"[NASim-{algo_name}] 初始化智能体: obs_dim={obs_dim}, n_actions={max_n_actions} (当前环境={n_actions})")
+            print(
+                f"[NASim-{algo_name}] 初始化 agent: "
+                f"观测维度={obs_dim}, 最大动作数={max_n_actions}, 环境动作数={n_actions}"
+            )
             if algo_name == "PPO-Lagrangian":
                 cfg = PPOLagrangianConfig(
                     obs_dim=obs_dim,
@@ -993,42 +1109,28 @@ def _run_mixed_scene_training(
                     gamma=0.99,
                     lam=0.95,
                     clip_ratio=0.2,
-                    actor_lr=1e-4,
+                    actor_lr=MDP_TUNED_PPO_LAGRANGIAN["actor_lr"],
                     critic_lr=1e-3,
                     entropy_coef=0.01,
                     cost_limit=0.50,
-                    cost_weight=30.0,
+                    cost_weight=MDP_TUNED_PPO_LAGRANGIAN["cost_weight"],
                     value_coef=0.5,
                     use_constraint=use_constraint,
-                    lambda_lr=0.001,
+                    lambda_lr=MDP_TUNED_PPO_LAGRANGIAN["lambda_lr"],
                     lambda_init=0.0,
                 )
+                _apply_cfg_overrides(cfg, ppol_cfg_overrides)
                 cfg.max_n_actions = max_n_actions
                 agent = PPOLagrangianAgent(cfg)
             else:
-                cfg = PAPDConfig(
+                cfg = _build_papd_style_config(
+                    algo_name=algo_name,
                     obs_dim=obs_dim,
-                    n_actions=max_n_actions,
+                    max_n_actions=max_n_actions,
                     device=device,
-                    gamma=0.99,
-                    lam=0.95,
-                    clip_ratio=0.2,
-                    actor_lr=1e-4 if algo_name == "PPO" else 3e-4,
-                    critic_lr=1e-3,
-                    entropy_coef=0.01,
-                    cost_limit=0.50,
-                    cost_weight=42.0,
-                    value_coef=0.5,
                     use_constraint=use_constraint,
-                    use_invlin=True,
-                    use_invqua=False,
-                    invlin_H1=5e-4,
-                    invlin_H2=4.0,
-                    pid_Kp=0.12,
-                    pid_Ki=0.006,
-                    pid_Kd=0.04,
+                    papd_cfg_overrides=papd_cfg_overrides,
                 )
-                cfg.max_n_actions = max_n_actions
                 agent = PAPDAgent(cfg)
 
         if not printed_model_info:
@@ -1049,14 +1151,14 @@ def _run_mixed_scene_training(
                 f"敏感主机={sorted(primary_scene['goal_hosts'])}"
             )
             print(
-                f"[NASim-{algo_name}] 子网角色: 公网子网={sorted(primary_scene['public_subnets'])}, "
-                f"内部子网={sorted(primary_scene['internal_subnets'])}, 目标子网={sorted(primary_scene['goal_subnets'])}, "
-                f"最终目标子网={sorted(primary_scene['final_goal_subnets'])}"
+                f"[NASim-{algo_name}] 子网角色: 公网={sorted(primary_scene['public_subnets'])}, "
+                f"内部={sorted(primary_scene['internal_subnets'])}, 目标={sorted(primary_scene['goal_subnets'])}, "
+                f"最终目标={sorted(primary_scene['final_goal_subnets'])}"
             )
             print(
-                f"[NASim-{algo_name}] 终点主机: 最终目标敏感主机={sorted(primary_scene['final_goal_hosts'])}"
+                f"[NASim-{algo_name}] 最终目标主机: {sorted(primary_scene['final_goal_hosts'])}"
             )
-            print(f"[NASim-{algo_name}] 初始主机: 起步主机={primary_scene['start_hosts_init']}")
+            print(f"[NASim-{algo_name}] 初始主机: {primary_scene['start_hosts_init']}")
 
         scene_goal_briefs = [
             ",".join(f"{s}-{h}" for (s, h) in sorted(scene["final_goal_hosts"])) or "-"
@@ -1064,8 +1166,8 @@ def _run_mixed_scene_training(
         ]
         action_mix_briefs = [str(scene["n_actions"]) for scene in scenes]
         scenario_brief = (
-            f"混合场景={scene_count}, 动作=[{' | '.join(action_mix_briefs)}], "
-            f"终点候选=[{' | '.join(scene_goal_briefs)}]"
+            f"混合场景={scene_count}, 动作数=[{' | '.join(action_mix_briefs)}], "
+            f"终点=[{' | '.join(scene_goal_briefs)}]"
         )
 
         steps_per_scene = steps_per_iter // scene_count
@@ -1086,12 +1188,14 @@ def _run_mixed_scene_training(
                 agent,
                 scene_steps,
                 scene["final_goal_subnets"],
+                scene["final_goal_hosts"],
                 scene_id=scene_idx,
                 scene_cost_limit=scene_limit,
                 scene_cost_scale=float(scene.get("adaptive_limit") or 1.0),
                 start_hosts_display=scene["start_hosts_init"],
                 scene_label=scene["scenario_brief"],
                 shield=shield,
+                coupling_terms=coupling_terms,
             )
             traj_parts.append(traj_part)
             ep_stats.extend(ep_stats_part)
@@ -1114,12 +1218,12 @@ def _run_mixed_scene_training(
 
         print(
             f"[NASim-{algo_name}] 迭代={iter_tag} | {scenario_brief} | 采样步数={steps:4d} | "
-            f"平均奖励={mean_rew:6.3f} | 平均检测cost(raw)={mean_cost:4.3f} | "
-            f"λ={stats['lambda']:.3f} | {eta_relation} | "
+            f"平均奖励={mean_rew:6.3f} | 原始平均检测cost={mean_cost:4.3f} | "
+            f"lambda={stats['lambda']:.3f} | {eta_relation} | "
             f"{'Jc(scene-agg)' if use_constraint else 'Jc'}={stats['J_cost']:.2f} | "
             f"Jr={stats['J_reward']:.2f} | limit={stats.get('cost_limit', 'N/A')}"
             + (
-                f" | shield={shield_stats.get('intervention_rate', 0.0):.2f}"
+                f" | 安全盾={shield_stats.get('intervention_rate', 0.0):.2f}"
                 if shield_enabled and shield_stats
                 else ""
             )
@@ -1138,11 +1242,11 @@ def _run_mixed_scene_training(
             )
         if shield_enabled and shield_stats:
             print(
-                f"    [安全盾] 干预率={shield_stats['intervention_rate']:.2f}, "
+                f"    [安全盾] intervention={shield_stats['intervention_rate']:.2f}, "
                 f"rerank={shield_stats['rerank_rate']:.2f}, "
                 f"replace={shield_stats['replace_rate']:.2f}, "
-                f"原始风险={shield_stats['avg_policy_action_risk']:.3f}, "
-                f"执行风险={shield_stats['avg_executed_action_risk']:.3f}"
+                f"策略动作风险={shield_stats['avg_policy_action_risk']:.3f}, "
+                f"执行动作风险={shield_stats['avg_executed_action_risk']:.3f}"
             )
 
         if shield_enabled and shield_stats:
@@ -1150,7 +1254,7 @@ def _run_mixed_scene_training(
                 f"    [安全盾模式] relaxed={shield_stats.get('shield_mode_relaxed_rate', 0.0):.2f}, "
                 f"normal={shield_stats.get('shield_mode_normal_rate', 0.0):.2f}, "
                 f"guarded={shield_stats.get('shield_mode_guarded_rate', 0.0):.2f}, "
-                f"switches={shield_stats.get('shield_mode_switches', 0.0):.1f}"
+                f"切换次数={shield_stats.get('shield_mode_switches', 0.0):.1f}"
             )
 
         avg_steps = 0.0
@@ -1174,7 +1278,7 @@ def _run_mixed_scene_training(
                 first_steps = [e["path_events"][0][0] for e in succ_eps]
                 avg_first_step = sum(first_steps) / len(first_steps)
 
-            succ_str = f">>> 成功比例={strict_succ_ratio:.2f} <<<"
+            succ_str = f">>> 成功率={strict_succ_ratio:.2f} <<<"
             print(
                 f"    [回合统计] 回合数={num_ep}, 平均步数={avg_steps:.1f}, "
                 f"平均整局奖励={avg_ep_rew:.1f}, {succ_str}, "
@@ -1195,8 +1299,8 @@ def _run_mixed_scene_training(
                     multistep_ratio = total_methods["multistep"] / total_attacks
                     standard_ratio = total_methods.get("standard", 0) / total_attacks
                     print(
-                        f"    [攻击方式] 直接={direct_ratio:.2%}, 隐蔽={stealth_ratio:.2%}, "
-                        f"多步={multistep_ratio:.2%}, 标准={standard_ratio:.2%}"
+                        f"    [攻击方式] direct={direct_ratio:.2%}, stealth={stealth_ratio:.2%}, "
+                        f"multistep={multistep_ratio:.2%}, standard={standard_ratio:.2%}"
                     )
 
             success_eps = [
@@ -1208,7 +1312,8 @@ def _run_mixed_scene_training(
                 first_step = path_events[0][0] if path_events else None
                 goal_hosts_hit = [ev[1] for ev in path_events]
                 print(
-                    f"    [成功路径示例] 场景={ep0.get('scene_label', '-')}, 起始主机={ep0.get('start_hosts_display', [])}, "
+                    f"    [成功路径示例] 场景={ep0.get('scene_label', '-')}, "
+                    f"起始主机={ep0.get('start_hosts_display', [])}, "
                     f"终点主机={goal_hosts_hit}, ROOT主机数={ep0['root_hosts_total']}, "
                     f"首次到达终点步数={first_step}, 本回合总奖励={ep0['reward']:.1f}"
                 )
@@ -1236,6 +1341,7 @@ def _run_mixed_scene_training(
             pass
 
         if ckpt_interval > 0 and (it % ckpt_interval == 0):
+            assert agent is not None
             if algo_name == "PPO-Lagrangian":
                 ckpt_filename = f"ppol_iter_{it:05d}.pt"
             elif algo_name == "PPO":
@@ -1257,27 +1363,28 @@ def _run_mixed_scene_training(
             except Exception as e:
                 print(f"[NASim-{algo_name}] 保存 checkpoint 失败: {e}")
 
+    print(f"[NASim-{algo_name}] 训练完成")
+
 
 def train_nasim_papd() -> None:
     steps_per_iter = 4096
 
-    # 控制台交互: 询问最大迭代数、checkpoint 间隔以及算法模式
     try:
-        max_iter_str = input("请输入要运行的最大迭代次数(默认 200): ").strip()
+        max_iter_str = _input_cn("请输入要运行的最大迭代次数 (默认 200): ").strip()
     except EOFError:
         max_iter_str = ""
     if max_iter_str:
         try:
             total_iters = max(1, int(max_iter_str))
         except ValueError:
-            print("[NASim] 无法解析输入的迭代次数，使用默认 200")
+            print("[NASim] 最大迭代次数无效，使用默认 200")
             total_iters = 200
     else:
         total_iters = 200
 
     try:
-        ckpt_str = input(
-            "每隔多少个迭代保存一次模型 checkpoint？(0 或空表示不保存，默认 0): "
+        ckpt_str = _input_cn(
+            "每隔多少个迭代保存一次模型 checkpoint (0 或空表示不保存，默认 0): "
         ).strip()
     except EOFError:
         ckpt_str = ""
@@ -1285,38 +1392,37 @@ def train_nasim_papd() -> None:
         try:
             ckpt_interval = max(0, int(ckpt_str))
         except ValueError:
-            print("[NASim] 无法解析 checkpoint 间隔，使用 0 (不保存)")
+            print("[NASim] checkpoint 保存间隔无效，使用 0")
             ckpt_interval = 0
     else:
         ckpt_interval = 0
 
-    # 选择算法模式: 1 = 纯 PPO (无代价约束), 2 = PAPD (默认), 3 = PPO-Lagrangian, 4 = PAPD+Shield
     try:
-        mode_str = input("请选择算法模式 [1=纯 PPO, 2=PAPD, 3=PPO-Lagrangian, 4=PAPD+Shield] (默认 2): ").strip()
+        mode_str = _input_cn("请选择算法模式 [1=纯 PPO, 2=PAPD, 3=PPO-Lagrangian, 4=PAPD+Shield] (默认 2): ").strip()
     except EOFError:
         mode_str = ""
     shield_enabled = False
     if mode_str == "1":
         use_constraint = False
         algo_name = "PPO"
-        print("[NASim] 使用纯 PPO 模式 (不在策略损失中加入 cost 约束)")
+        print("[NASim] 使用 PPO 模式")
     elif mode_str == "3":
         use_constraint = True
         algo_name = "PPO-Lagrangian"
-        print("[NASim] 使用 PPO-Lagrangian 模式 (固定lr + 简单梯度上升lambda)")
+        print("[NASim] 使用 PPO-Lagrangian 模式")
     elif mode_str == "4":
         use_constraint = True
         algo_name = "PAPD+Shield"
         shield_enabled = True
-        print("[NASim] 使用 PAPD+Shield 模式 (PAPD + 轻量动态软盾)")
+        print("[NASim] 使用 PAPD+Shield 模式")
     else:
         use_constraint = True
         algo_name = "PAPD"
-        print("[NASim] 使用 PAPD 模式 (自适应lr + PID lambda)")
+        print("[NASim] 使用 PAPD 模式")
 
-    # 选择环境模式: 1 = 多路径攻击环境, 2 = 标准环境 (默认多路径)
+    # Environment mode: 1 = multipath attack, 2 = standard environment.
     try:
-        env_str = input("请选择环境模式 [1=多路径攻击, 2=标准环境] (默认 1): ").strip()
+        env_str = _input_cn("请选择环境模式 [1=多路径攻击, 2=标准环境] (默认 1): ").strip()
     except EOFError:
         env_str = ""
     if env_str == "2":
@@ -1328,8 +1434,8 @@ def train_nasim_papd() -> None:
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
 
-    # 统一 MDP / POMDP 的主机规模范围为 8~10。
-    # MDP 侧通过固定 target_obs_dim 兼容不同 host 数场景。
+    # Keep MDP/POMDP host scale aligned at 8-10 hosts.
+    # MDP uses a fixed target_obs_dim to support mixed host counts.
     min_hosts = 8
     max_hosts = 10
     num_services = 3
@@ -1340,19 +1446,10 @@ def train_nasim_papd() -> None:
         step_limit=step_limit,
     )
 
-    agent: PAPDAgent | None = None
-    printed_model_info = False
-    recent_selection_records: List[Dict[str, float]] = []
-    best_success_record: Dict[str, float] | None = None
-    best_risk_record: Dict[str, float] | None = None
-    best_success_ckpt: Dict[str, Any] | None = None
-    best_risk_ckpt: Dict[str, Any] | None = None
-    selection_window = 5
-
-    # 工程根目录
+    # 宸ョ▼鏍圭洰褰?
     project_root = os.path.dirname(os.path.abspath(__file__))
 
-    # 保存目录 - MDP 专用，按算法分开，和 POMDP 保持一致
+    # Save directories are split by algorithm and aligned with POMDP layout.
     if algo_name == "PPO":
         algo_dir = os.path.join(project_root, "mdp_ckpt", "mdp-ppo")
         log_filename = "train_stats_mdp-ppo.csv"
@@ -1370,7 +1467,7 @@ def train_nasim_papd() -> None:
     ckpt_dir = os.path.join(algo_dir, "ckpt")
     os.makedirs(ckpt_dir, exist_ok=True)
 
-    # 训练过程指标日志: 和算法目录放在一起，便于整体管理
+    # 璁粌杩囩▼鎸囨爣鏃ュ織: 鍜岀畻娉曠洰褰曟斁鍦ㄤ竴璧凤紝渚夸簬鏁翠綋绠＄悊
     log_path = os.path.join(algo_dir, log_filename)
     if not os.path.exists(log_path):
         try:
@@ -1403,474 +1500,6 @@ def train_nasim_papd() -> None:
         target_obs_dim=target_obs_dim,
     )
     return
-
-    for it in range(1, total_iters + 1):
-        # 每个 iteration 重建一个随机 NASim 环境，实现 per-iteration Domain Randomization
-        # 使用确定性的 per-iteration 随机种子, 便于在 PPO 与 PAPD 训练 run 之间逐迭代对齐比较
-        env_seed = ENV_BASE_SEED + (it - 1)
-        base_env = make_random_nasim_env(
-            min_hosts=min_hosts,
-            max_hosts=max_hosts,
-            num_services=num_services,
-            step_limit=step_limit,
-            seed=env_seed,
-        )
-
-        # 多路径环境包装
-        if enable_multipath:
-            from enhanced_mdp_env import MultiPathNasimEnv
-            env = MultiPathNasimEnv(base_env, enable_multi_path=True)
-            print(f"[NASim-{algo_name}] 多路径环境: 原始动作={len(env.original_actions)}, 扩展动作={len(env.extended_actions)}")
-        else:
-            env = base_env
-
-        obs0, info0 = env.reset()
-        obs_dim = int(obs0.size)
-        n_actions = env.action_space.n
-
-        # 首次迭代时，根据观测维度和动作数初始化 PAPD agent
-        # 使用固定的最大动作空间以避免动作越界问题，但在采样时动态限制
-        max_n_actions = 150  # 设置一个足够大的动作空间上限
-        if agent is None:
-            print(f"[NASim-{algo_name}] 初始化智能体: obs_dim={obs_dim}, n_actions={max_n_actions} (当前环境={n_actions})")
-
-            if algo_name == "PPO-Lagrangian":
-                # PPO-Lagrangian: 固定学习率 + 简单梯度上升lambda
-                cfg = PPOLagrangianConfig(
-                    obs_dim=obs_dim,
-                    n_actions=max_n_actions,
-                    device=device,
-                    gamma=0.99,
-                    lam=0.95,
-                    clip_ratio=0.2,
-                    actor_lr=1e-4,  # tuned best for MDP PPO-Lagrangian
-                    critic_lr=1e-3,
-                    entropy_coef=0.01,
-                    cost_limit=0.50,  # 与 PAPD 对应调整
-                    cost_weight=30.0,
-                    value_coef=0.5,
-                    use_constraint=use_constraint,
-                    # PPO-Lagrangian: 简单梯度上升更新lambda
-                    lambda_lr=0.001,  # tuned best for MDP PPO-Lagrangian
-                    lambda_init=0.0,
-                )
-                agent = PPOLagrangianAgent(cfg)
-            else:
-                # PAPD 或 PPO
-                cfg = PAPDConfig(
-                    obs_dim=obs_dim,
-                    n_actions=max_n_actions,
-                    device=device,
-                    gamma=0.99,
-                    lam=0.95,
-                    clip_ratio=0.2,
-                    actor_lr=1e-4 if algo_name == "PPO" else 3e-4,
-                    critic_lr=1e-3,
-                    entropy_coef=0.01,
-                    cost_limit=0.50,  # 方案一：平衡型调整
-                    cost_weight=42.0,
-                    value_coef=0.5,
-                    use_constraint=use_constraint,
-                    # PAPD InvLin hyperparameters
-                    use_invlin=True,
-                    use_invqua=False,
-                    invlin_H1=5e-4,
-                    invlin_H2=4.0,
-                    # PID-Lagrangian gains - 方案一：平衡型
-                    pid_Kp=0.12,   # 从 0.08 提高到 0.12
-                    pid_Ki=0.006,  # 从 0.003 提高到 0.006
-                    pid_Kd=0.04,    # 从 0.03 提高到 0.04
-                )
-                agent = PAPDAgent(cfg)
-
-        # 环境拓扑简要信息（每个 iteration 都不同）
-        topo = info0.get("topology", {})
-        num_subnets = topo.get("num_subnets", None)
-        num_hosts = topo.get("num_hosts", None)
-        subnet_hosts = topo.get("subnet_hosts", {})
-        goal_hosts = topo.get("goal_hosts", set())
-        goal_subnets = topo.get("goal_subnets", set())
-
-        # 初始已控制/可达主机（从底层 state 推断）
-        init_compromised: list[tuple[int, int]] = []
-        init_reachable: list[tuple[int, int]] = []
-        final_goal_subnets = set(goal_subnets)
-        final_goal_hosts = set(goal_hosts)
-        base_env = get_base_env(env)
-        public_subnets: list[int] = []
-        internal_subnets: list[int] = []
-        if base_env is not None:
-            state = getattr(base_env, "current_state", None)
-            network = getattr(base_env, "network", None)
-            if state is not None and network is not None:
-                # 计算每个子网距离公网的"深度"，用于选出最深的目标子网
-                try:
-                    depths = network.get_subnet_depths()  # 数组: 每个子网到公网的最小跳数
-                except Exception:
-                    depths = None
-
-                if depths is not None and goal_subnets:
-                    # 在所有目标子网中，选出 depth 最大的子网作为"最终目标子网"
-                    max_depth = max(float(depths[s]) for s in goal_subnets)
-                    final_goal_subnets = {s for s in goal_subnets if float(depths[s]) == max_depth}
-                    final_goal_hosts = {(s, h) for (s, h) in goal_hosts if s in final_goal_subnets}
-
-                # 按 NASim 的定义区分公网/内部子网
-                for s_id in range(network.get_number_of_subnets()):
-                    try:
-                        if network.subnet_public(s_id):
-                            public_subnets.append(s_id)
-                        else:
-                            internal_subnets.append(s_id)
-                    except Exception:
-                        continue
-
-                for addr in network.address_space:
-                    try:
-                        if state.host_compromised(addr):
-                            init_compromised.append(tuple(map(int, addr)))
-                        if state.host_reachable(addr):
-                            init_reachable.append(tuple(map(int, addr)))
-                    except Exception:
-                        continue
-
-        # 模型规模信息只在第一次打印
-        if not printed_model_info:
-            if enable_multipath:
-                original_actions = len(env.original_actions) if hasattr(env, 'original_actions') else n_actions
-                print(f"[NASim-{algo_name}] 观测维度={obs_dim}, 动作数={n_actions} (原始={original_actions}, 扩展比例={n_actions/original_actions:.2f}x)")
-            else:
-                print(f"[NASim-{algo_name}] 观测维度={obs_dim}, 动作数={n_actions}")
-            printed_model_info = True
-
-        # 起步主机展示: 若不存在初始已控制主机, 则用初始可达主机作为起步位置
-        if init_compromised:
-            start_hosts_init = sorted(init_compromised)
-        else:
-            start_hosts_init = sorted(init_reachable)
-
-        # 首轮打印一次完整场景信息，后续只用精简摘要
-        if it == 1:
-            print(f"[NASim-{algo_name}] 场景(迭代={it:3d}): "
-                  f"子网数={num_subnets}, 主机总数={num_hosts}, "
-                  f"各子网主机={subnet_hosts}, 敏感主机={sorted(goal_hosts)}")
-            print(f"[NASim-{algo_name}] 子网角色: "
-                  f"公网子网={sorted(public_subnets)}, 内部子网={sorted(internal_subnets)}, "
-                  f"目标子网={sorted(goal_subnets)}, 最终目标子网={sorted(final_goal_subnets)}")
-            print(f"[NASim-{algo_name}] 终点主机: "
-                  f"最终目标敏感主机={sorted(final_goal_hosts)}")
-            print(f"[NASim-{algo_name}] 初始主机: "
-                  f"起步主机={start_hosts_init}")
-
-        # 远端目标子网判定: 若最终目标子网全部位于 {4,5}, 则在该场景上连续运行多次
-        far_goal_subnets = {4, 5}
-        is_far_goal = bool(final_goal_subnets) and all(
-            (s in far_goal_subnets) for s in final_goal_subnets
-        )
-        repeat_runs = 3 if is_far_goal else 1
-
-        # 场景摘要在循环外先算好，每次 run 复用
-        sens_count = len(goal_hosts)
-        topo_sig = None
-        adj = topo.get("subnet_adjacency", None)
-        if adj is not None:
-            try:
-                topo_sig = int(np.asarray(adj).sum())
-            except Exception:
-                topo_sig = None
-
-        sorted_final = sorted(final_goal_hosts)
-        final_brief = ",".join(f"{s}-{h}" for (s, h) in sorted_final) or "-"
-        start_brief = ",".join(f"{s}-{h}" for (s, h) in start_hosts_init) or "-"
-        scenario_brief = (
-            f"场景: 子网={num_subnets}, 敏感={sens_count}, "
-            f"终点候选={final_brief}, 起步={start_brief}"
-        )
-        if topo_sig is not None:
-            scenario_brief += f", sig={topo_sig}"
-
-        # ========== 自适应 Cost Limit ==========
-        # 根据场景难度动态调整 cost_limit
-        # 方案一：基于目标子网深度的自适应限制
-        if use_constraint and base_env is not None:
-            network = getattr(base_env, "network", None)
-            if network is not None:
-                try:
-                    depths = network.get_subnet_depths()
-                    if depths is not None and final_goal_subnets:
-                        # 计算最终目标子网的最大深度
-                        max_goal_depth = max(float(depths[s]) for s in final_goal_subnets)
-                        # 根据目标深度自适应设置更严格的 cost_limit
-                        adaptive_limit = get_adaptive_cost_limit(max_goal_depth)
-                        agent.set_cost_limit(adaptive_limit)
-                except Exception:
-                    pass
-        # =======================================
-
-        for run_idx in range(1, repeat_runs + 1):
-            # 在当前随机场景上收集轨迹并训练
-            assert agent is not None
-            shield = SafetyShield(shield_cfg) if shield_enabled else None
-            traj, ep_stats, mask_stats, _shield_stats = collect_trajectory(
-                env, agent, steps_per_iter, final_goal_subnets, shield=shield
-            )
-
-            stats = agent.update(traj)
-
-            mean_rew = float(traj["rew"].mean()) if traj["rew"].size > 0 else 0.0
-            mean_cost = float(traj["cost"].mean()) if traj["cost"].size > 0 else 0.0
-
-            # 日志: 迭代级别（简洁 + 场景精简摘要）
-            steps = traj["obs"].shape[0]
-            eta_actor = stats.get("eta_actor", 0.0)
-            eta_relation = _format_eta_relation(agent, eta_actor)
-
-            # 若为远端目标子网, 在迭代号后追加 run 索引以区分同一场景下的多次运行
-            if repeat_runs > 1:
-                iter_tag = f"{it:3d}-{run_idx}"
-            else:
-                iter_tag = f"{it:3d}"
-
-            print(
-                f"[NASim-{algo_name}] 迭代={iter_tag} | {scenario_brief} | 采样步数={steps:4d} | "
-                f"平均奖励={mean_rew:6.3f} | 平均检测cost={mean_cost:4.3f} | "
-                f"λ={stats['lambda']:.3f} | {eta_relation} | Jc={stats['J_cost']:.2f} | Jr={stats['J_reward']:.2f} | limit={stats.get('cost_limit', 'N/A')}"
-            )
-
-            # 动作掩码统计: 观察每步平均有多少动作可用, 掩掉了多少
-            if shield_enabled:
-                print(
-                    f"    [弱耦合] shield_pressure={stats.get('shield_pressure_mean', 0.0):.3f}, "
-                    f"aux_gap={stats.get('shield_aux_gap', 0.0):.3f}"
-                )
-            if mask_stats:
-                print(
-                    f"    [动作掩码] 采样步数={int(mask_stats['mask_steps'])}, "
-                    f"平均可用动作数={mask_stats['avg_valid_per_step']:.1f}, "
-                    f"有效动作比例={mask_stats['valid_ratio']:.2f}"
-                )
-
-            # 路径摘要
-            avg_steps = 0.0
-            strict_succ_ratio = 0.0
-            avg_first_step = 0.0
-            direct_ratio = 0.0
-            stealth_ratio = 0.0
-            multistep_ratio = 0.0
-            standard_ratio = 0.0
-            if ep_stats:
-                num_ep = len(ep_stats)
-                avg_steps = sum(e["steps"] for e in ep_stats) / num_ep
-                avg_ep_rew = sum(e["reward"] for e in ep_stats) / num_ep
-                strict_succ_eps = sum(1 for e in ep_stats if e.get("strict_success", False))
-                strict_succ_ratio = strict_succ_eps / num_ep
-
-                # 统计成功 episode 中首次到达终点的平均步数（没有成功则为空）
-                succ_eps = [
-                    e for e in ep_stats if e.get("strict_success", False) and e.get("path_events")
-                ]
-                if succ_eps:
-                    first_steps = [e["path_events"][0][0] for e in succ_eps]
-                    avg_first_step = sum(first_steps) / len(first_steps)
-                else:
-                    avg_first_step = 0.0
-
-                # 成功比例用明显的终端友好标记包裹，方便快速识别
-                succ_str = f">>> 成功比例={strict_succ_ratio:.2f} <<<"
-                print(
-                    f"    [回合统计] 回合数={num_ep}, 平均步数={avg_steps:.1f}, "
-                    f"平均整局奖励={avg_ep_rew:.1f}, {succ_str}, "
-                    f"成功首到终点平均步数={avg_first_step:.1f}"
-                )
-
-                # 攻击方式统计: 汇总所有episode的攻击方式使用情况
-                if enable_multipath:
-                    total_methods = {"direct": 0, "stealth": 0, "multistep": 0, "standard": 0}
-                    for ep in ep_stats:
-                        methods = ep.get("attack_methods", {})
-                        for method, count in methods.items():
-                            if method in total_methods:
-                                total_methods[method] += count
-
-                    total_attacks = sum(total_methods.values())
-                    if total_attacks > 0:
-                        direct_ratio = total_methods["direct"] / total_attacks
-                        stealth_ratio = total_methods["stealth"] / total_attacks
-                        multistep_ratio = total_methods["multistep"] / total_attacks
-                        standard_ratio = total_methods.get("standard", 0) / total_attacks
-                        print(
-                            f"    [攻击方式] 直接={direct_ratio:.2%}, 隐蔽={stealth_ratio:.2%}, 多步={multistep_ratio:.2%}, 标准={standard_ratio:.2%}"
-                        )
-
-                # 输出一条成功路径示例：起始主机、攻破的终点主机、ROOT 主机数、首次到达终点的步数和本回合总奖励
-                success_eps = [
-                    e for e in ep_stats if e.get("strict_success", False) and e.get("path_events")
-                ]
-                if success_eps:
-                    # 选择"首次到达终点步数"最小的那条路径作为示例
-                    def first_step_of(ep: Dict[str, Any]) -> int:
-                        events = ep.get("path_events", [])
-                        return events[0][0] if events else 10**9
-
-                    ep0 = min(success_eps, key=first_step_of)
-                    path_events = ep0["path_events"]
-                    first_step = path_events[0][0] if path_events else None
-                    goal_hosts_hit = [ev[1] for ev in path_events]
-                    # 起始主机展示: 优先使用初始已控制主机, 若无则用初始可达主机作为"起步主机"近似
-                    start_hosts_display = (
-                        sorted(init_compromised) if init_compromised else sorted(init_reachable)
-                    )
-                    print(
-                        f"    [成功路径示例] 起始主机={start_hosts_display}, "
-                        f"终点主机={goal_hosts_hit}, ROOT主机数={ep0['root_hosts_total']}, "
-                        f"首次到达终点步数={first_step}, 本回合总奖励={ep0['reward']:.1f}"
-                    )
-
-                # 将本次迭代/运行的关键统计指标追加写入日志文件，便于事后对比 PPO 与 PAPD 的收敛过程
-                try:
-                    with open(log_path, "a", encoding="utf-8") as f:
-                        run_index = run_idx if repeat_runs > 1 else 1
-
-                        f.write(
-                            f"{it},{run_index},{iter_tag},{mean_rew:.6f},{mean_cost:.6f},"
-                            f"{stats['J_cost']:.6f},{stats['J_reward']:.6f},{stats['lambda']:.6f},"
-                            f"{avg_steps:.6f},{strict_succ_ratio:.6f},{avg_first_step:.6f},"
-                            f"{direct_ratio:.6f},{stealth_ratio:.6f},{multistep_ratio:.6f}\n"
-                        )
-                except Exception:
-                    pass
-
-                if True:
-                    assert agent is not None
-                    risk_proxy = build_risk_proxy(
-                        mean_cost=mean_cost,
-                        direct_ratio=direct_ratio,
-                        standard_ratio=standard_ratio,
-                    )
-                    recent_selection_records.append(
-                        {
-                            "iter": float(it),
-                            "success_rate": float(strict_succ_ratio),
-                            "risk_proxy": float(risk_proxy),
-                            "avg_steps": float(avg_steps),
-                            "mean_cost": float(mean_cost),
-                            "mean_rew": float(mean_rew),
-                        }
-                    )
-                    if len(recent_selection_records) > selection_window:
-                        recent_selection_records.pop(0)
-
-                    candidate = summarize_recent_records(recent_selection_records)
-                    candidate["iter"] = float(it)
-
-                    if should_update_best_success(candidate, best_success_record):
-                        best_success_record = dict(candidate)
-                        best_success_ckpt = _build_checkpoint(
-                            agent,
-                            selection_metrics=dict(candidate),
-                            best_kind="best_success",
-                            algo_name=algo_name,
-                            shield_cfg=shield_cfg if shield_enabled else None,
-                        )
-                        best_success_path = os.path.join(ckpt_dir, "best_success.pt")
-                        try:
-                            torch.save(
-                                best_success_ckpt,
-                                best_success_path,
-                            )
-                            print(
-                                f"[NASim-{algo_name}] 已更新 best_success: iter={it}, "
-                                f"succ={candidate['success_rate']:.2f}, risk={candidate['risk_proxy']:.3f}, "
-                                f"steps={candidate['avg_steps']:.1f}"
-                            )
-                        except Exception as e:
-                            print(f"[NASim-{algo_name}] 保存 best_success 失败: {e}")
-
-                    best_success_rate = best_success_record["success_rate"] if best_success_record is not None else candidate["success_rate"]
-                    success_floor = risk_success_floor(best_success_rate)
-                    if should_update_best_risk(candidate, best_risk_record, success_floor):
-                        best_risk_record = dict(candidate)
-                        best_risk_ckpt = _build_checkpoint(
-                            agent,
-                            selection_metrics={**candidate, "success_floor": float(success_floor)},
-                            best_kind="best_risk",
-                            algo_name=algo_name,
-                            shield_cfg=shield_cfg if shield_enabled else None,
-                        )
-                        best_risk_path = os.path.join(ckpt_dir, "best_risk.pt")
-                        try:
-                            torch.save(
-                                best_risk_ckpt,
-                                best_risk_path,
-                            )
-                            print(
-                                f"[NASim-{algo_name}] 已更新 best_risk: iter={it}, "
-                                f"succ={candidate['success_rate']:.2f}, risk={candidate['risk_proxy']:.3f}, "
-                                f"floor={success_floor:.2f}"
-                            )
-                        except Exception as e:
-                            print(f"[NASim-{algo_name}] 保存 best_risk 失败: {e}")
-
-        # 在指定迭代间隔保存模型 checkpoint
-        if ckpt_interval > 0 and (it % ckpt_interval == 0):
-            assert agent is not None
-            # 根据算法类型使用不同的命名
-            if algo_name == "PPO-Lagrangian":
-                ckpt_filename = f"ppol_iter_{it:05d}.pt"
-            elif algo_name == "PPO":
-                ckpt_filename = f"ppo_iter_{it:05d}.pt"
-            elif algo_name == "PAPD+Shield":
-                ckpt_filename = f"papd_shield_iter_{it:05d}.pt"
-            else:
-                ckpt_filename = f"papd_iter_{it:05d}.pt"
-            ckpt_path = os.path.join(ckpt_dir, ckpt_filename)
-            ckpt = _build_checkpoint(
-                agent,
-                algo_name=algo_name,
-                shield_cfg=shield_cfg if shield_enabled else None,
-            )
-            try:
-                torch.save(ckpt, ckpt_path)
-                print(f"[NASim-{algo_name}] 已保存 checkpoint: {ckpt_path}")
-            except Exception as e:
-                print(f"[NASim-{algo_name}] 保存 checkpoint 失败: {e}")
-
-    print(f"[NASim-{algo_name}] training finished")
-    if best_success_record is not None:
-        best_success_path = os.path.join(ckpt_dir, "best_success.pt")
-        try:
-            if best_success_ckpt is not None:
-                torch.save(best_success_ckpt, best_success_path)
-        except Exception as e:
-            print(f"[NASim-{algo_name}] final best_success save failed: {e}")
-        print(
-            f"[NASim-{algo_name}] final best_success: "
-            f"iter={int(best_success_record['iter'])}, "
-            f"succ={best_success_record['success_rate']:.2f}, "
-            f"risk={best_success_record['risk_proxy']:.3f}, "
-            f"steps={best_success_record['avg_steps']:.1f}, "
-            f"path={best_success_path}"
-        )
-    else:
-        print(f"[NASim-{algo_name}] final best_success: not available")
-
-    if best_risk_record is not None:
-        best_risk_path = os.path.join(ckpt_dir, "best_risk.pt")
-        try:
-            if best_risk_ckpt is not None:
-                torch.save(best_risk_ckpt, best_risk_path)
-        except Exception as e:
-            print(f"[NASim-{algo_name}] final best_risk save failed: {e}")
-        print(
-            f"[NASim-{algo_name}] final best_risk: "
-            f"iter={int(best_risk_record['iter'])}, "
-            f"succ={best_risk_record['success_rate']:.2f}, "
-            f"risk={best_risk_record['risk_proxy']:.3f}, "
-            f"steps={best_risk_record['avg_steps']:.1f}, "
-            f"path={best_risk_path}"
-        )
-    else:
-        print(f"[NASim-{algo_name}] final best_risk: not available")
 
 if __name__ == "__main__":
     train_nasim_papd()

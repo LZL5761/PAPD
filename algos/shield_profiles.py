@@ -18,22 +18,6 @@ def build_pomdp_shield_config() -> SafetyShieldConfig:
         normal_to_guarded_pressure=0.60,
         normal_to_relaxed_pressure=0.28,
         guarded_to_normal_pressure=0.44,
-    )
-
-
-def build_mdp_shield_config() -> SafetyShieldConfig:
-    """MDP-specific shield profile.
-
-    Goal:
-    - keep a useful amount of risk suppression
-    - avoid letting `normal` rerank so aggressively that success collapses
-    - keep `guarded` rare and only as a tail-risk fallback
-    """
-    return SafetyShieldConfig(
-        relaxed_to_normal_pressure=0.28,
-        normal_to_guarded_pressure=0.60,
-        normal_to_relaxed_pressure=0.22,
-        guarded_to_normal_pressure=0.48,
         mode_profiles={
             "relaxed": ShieldModeProfile(
                 candidate_top_k=2,
@@ -65,6 +49,51 @@ def build_mdp_shield_config() -> SafetyShieldConfig:
     )
 
 
+def build_mdp_shield_config() -> SafetyShieldConfig:
+    """Current best-known MDP shield profile.
+
+    Goal:
+    - keep the same tuned PAPD base as non-shield PAPD
+    - avoid relaxed-mode lock-in seen in MDP evaluation
+    - make the shield active enough to expose the real success/risk tradeoff
+    """
+    return SafetyShieldConfig(
+        high_risk_cutoff=0.62,
+        relaxed_to_normal_pressure=0.30,
+        normal_to_guarded_pressure=0.56,
+        normal_to_relaxed_pressure=0.18,
+        guarded_to_normal_pressure=0.40,
+        mode_profiles={
+            "relaxed": ShieldModeProfile(
+                candidate_top_k=3,
+                min_probability_ratio=0.84,
+                min_top_probability_ratio=0.48,
+                rerank_threshold=0.91,
+                rerank_margin=0.28,
+                replace_enabled=False,
+            ),
+            "normal": ShieldModeProfile(
+                candidate_top_k=4,
+                min_probability_ratio=0.82,
+                min_top_probability_ratio=0.45,
+                rerank_threshold=0.88,
+                rerank_margin=0.24,
+                replace_enabled=False,
+            ),
+            "guarded": ShieldModeProfile(
+                candidate_top_k=4,
+                min_probability_ratio=0.70,
+                min_top_probability_ratio=0.34,
+                rerank_threshold=0.76,
+                rerank_margin=0.16,
+                replace_enabled=True,
+                replace_threshold=0.91,
+                replace_margin=0.20,
+            ),
+        },
+    )
+
+
 def get_pomdp_weak_coupling_terms(mode: str, intervened: bool) -> Tuple[float, float]:
     """Return (mode_bonus, intervention_bonus) for POMDP weak coupling."""
     mode_bonus = {
@@ -79,13 +108,13 @@ def get_pomdp_weak_coupling_terms(mode: str, intervened: bool) -> Tuple[float, f
 def get_mdp_weak_coupling_terms(mode: str, intervened: bool) -> Tuple[float, float]:
     """Return (mode_bonus, intervention_bonus) for MDP weak coupling.
 
-    Slightly lighter than POMDP because MDP already observes more,
-    and we do not want weak coupling to over-amplify conservatism.
+    Lighter than POMDP, but not near-zero: MDP shield needs enough training
+    signal to avoid collapsing back into almost-always-relaxed behavior.
     """
     mode_bonus = {
         "relaxed": 0.00,
-        "normal": 0.05,
-        "guarded": 0.12,
-    }.get(str(mode), 0.05)
-    intervention_bonus = 0.08 if intervened else 0.0
+        "normal": 0.04,
+        "guarded": 0.10,
+    }.get(str(mode), 0.04)
+    intervention_bonus = 0.05 if intervened else 0.0
     return float(mode_bonus), float(intervention_bonus)

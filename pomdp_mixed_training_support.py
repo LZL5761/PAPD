@@ -26,45 +26,8 @@ from algos.pomdp_ppo_lagrangian_agent import (
 from algos.shield_profiles import build_pomdp_shield_config
 from algos.safety_shield import SafetyShield, SafetyShieldConfig
 from algos.papd_costs import get_adaptive_cost_limit
-from algos.checkpoint_selection import (
-    build_risk_proxy,
-    risk_success_floor,
-    should_update_best_risk,
-    should_update_best_success,
-    summarize_recent_records,
-)
-
-
 def _should_write_csv_header(csv_path: str) -> bool:
     return (not os.path.exists(csv_path)) or os.path.getsize(csv_path) == 0
-
-
-def _build_selection_candidate(
-    *,
-    iteration: int,
-    mean_cost: float,
-    mean_rew: float,
-    avg_steps: float,
-    success_rate: float,
-    direct_ratio: float,
-    stealth_ratio: float,
-    multistep_ratio: float,
-) -> Dict[str, float]:
-    standard_ratio = max(0.0, 1.0 - float(direct_ratio) - float(stealth_ratio) - float(multistep_ratio))
-    return {
-        "iter": float(iteration),
-        "success_rate": float(success_rate),
-        "risk_proxy": float(
-            build_risk_proxy(
-                mean_cost=mean_cost,
-                direct_ratio=direct_ratio,
-                standard_ratio=standard_ratio,
-            )
-        ),
-        "avg_steps": float(avg_steps),
-        "mean_cost": float(mean_cost),
-        "mean_rew": float(mean_rew),
-    }
 
 
 def _merge_trajectories(trajs: List[Dict[str, np.ndarray]]) -> Dict[str, np.ndarray]:
@@ -385,8 +348,6 @@ def run_pomdp_mixed_training(
     }
 
     agent: POMDPAgent | POMDPPPOLagrangianAgent | None = None
-    best_success_record: Dict[str, Any] | None = None
-    best_risk_record: Dict[str, Any] | None = None
     printed_model_info = False
     shield_cfg = build_pomdp_shield_config()
 
@@ -658,63 +619,6 @@ def run_pomdp_mixed_training(
                 "shield_replace_rate_guarded_only": round(shield_stats["shield_replace_rate_guarded_only"], 6),
             },
         )
-
-        candidate = summarize_recent_records(
-            [
-                _build_selection_candidate(
-                    iteration=it,
-                    mean_cost=mean_cost,
-                    mean_rew=mean_reward,
-                    avg_steps=avg_steps,
-                    success_rate=success_rate,
-                    direct_ratio=attack_ratios["direct"],
-                    stealth_ratio=attack_ratios["stealth"],
-                    multistep_ratio=attack_ratios["multistep"],
-                )
-            ]
-        )
-        candidate["iter"] = float(it)
-
-        if should_update_best_success(candidate, best_success_record):
-            best_success_record = dict(candidate)
-            best_success_path = os.path.join(ckpt_dir, "best_success.pt")
-            torch.save(
-                build_checkpoint_fn(
-                    agent,
-                    selection_metrics=dict(candidate),
-                    best_kind="best_success",
-                    algo_name=algo_name,
-                    protocol_meta=protocol_meta,
-                    shield_cfg=shield_cfg if shield_enabled else None,
-                ),
-                best_success_path,
-            )
-            print(
-                f"[NASim-{algo_name}] 已更新 best_success: iter={it}, "
-                f"succ={candidate['success_rate']:.2f}, risk={candidate['risk_proxy']:.3f}, "
-                f"steps={candidate['avg_steps']:.1f}"
-            )
-
-        best_success_rate = best_success_record["success_rate"] if best_success_record else candidate["success_rate"]
-        success_floor = risk_success_floor(best_success_rate)
-        if should_update_best_risk(candidate, best_risk_record, success_floor):
-            best_risk_record = dict(candidate)
-            best_risk_path = os.path.join(ckpt_dir, "best_risk.pt")
-            torch.save(
-                build_checkpoint_fn(
-                    agent,
-                    selection_metrics={**candidate, "success_floor": float(success_floor)},
-                    best_kind="best_risk",
-                    algo_name=algo_name,
-                    protocol_meta=protocol_meta,
-                    shield_cfg=shield_cfg if shield_enabled else None,
-                ),
-                best_risk_path,
-            )
-            print(
-                f"[NASim-{algo_name}] 已更新 best_risk: iter={it}, "
-                f"succ={candidate['success_rate']:.2f}, risk={candidate['risk_proxy']:.3f}, floor={success_floor:.2f}"
-            )
 
         if ckpt_interval > 0 and it % ckpt_interval == 0:
             ckpt = build_checkpoint_fn(

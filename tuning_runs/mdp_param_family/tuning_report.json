@@ -1,0 +1,2134 @@
+{
+  "stage_iters": {
+    "stage1": 60,
+    "stage2": 100,
+    "final": 200
+  },
+  "keep_policy": {
+    "stage1_total": 8,
+    "stage1_keep": 4,
+    "stage2_keep": 2,
+    "final_keep": 1
+  },
+  "ckpt_interval": 10,
+  "steps_per_iter": 4096,
+  "parameter_design_notes": {
+    "ppo_lagrangian": "Eight groups span fixed actor LR, lambda LR, and cost_weight. The grid includes success-leaning, conservative-safe, and balanced variants.",
+    "papd": "Eight groups span actor LR, PAPD InvLin scale, PID gains, and cost_weight. The grid tests whether PAPD benefits more from gentler PID, stronger PID, or faster policy updates.",
+    "papd_shield": "Eight groups combine PAPD variants with shield pressure thresholds, rerank thresholds, high-risk cutoff, and weak-coupling bonuses. The grid deliberately includes success-preserving and risk-cutting shields because MDP shield has shown a fragile success/risk tradeoff."
+  },
+  "pipelines": {
+    "ppo_lagrangian": {
+      "design_note": "Eight groups span fixed actor LR, lambda LR, and cost_weight. The grid includes success-leaning, conservative-safe, and balanced variants.",
+      "stage1_rows": [
+        {
+          "algo_key": "ppo_lagrangian",
+          "tag": "pl_a_base",
+          "stage": "stage1",
+          "total_iters": 60,
+          "rationale": "Baseline tuned PPO-Lagrangian point.",
+          "ckpt_dir": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\ppo_lagrangian\\pl_a_base\\stage1\\ckpt",
+          "log_path": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\ppo_lagrangian\\pl_a_base\\stage1\\train_stats_pl_a_base_stage1.csv",
+          "ppol": {
+            "actor_lr": 0.0001,
+            "lambda_lr": 0.001,
+            "cost_weight": 30.0
+          },
+          "papd": {},
+          "shield": {},
+          "coupling": {},
+          "metrics": {
+            "iter": 55.0,
+            "window_size": 5.0,
+            "success_rate": 0.603531613314222,
+            "risk_proxy": 0.5145791436473977,
+            "avg_steps": 148.1728858098423,
+            "mean_cost": 0.433564817905426,
+            "mean_rew": -0.8939355373382568,
+            "source": "best_success.pt",
+            "best_kind": "best_success"
+          },
+          "score": 0.3267139415925303
+        },
+        {
+          "algo_key": "ppo_lagrangian",
+          "tag": "pl_b_fast_light",
+          "stage": "stage1",
+          "total_iters": 60,
+          "rationale": "Slightly faster actor and lighter constraint for success retention.",
+          "ckpt_dir": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\ppo_lagrangian\\pl_b_fast_light\\stage1\\ckpt",
+          "log_path": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\ppo_lagrangian\\pl_b_fast_light\\stage1\\train_stats_pl_b_fast_light_stage1.csv",
+          "ppol": {
+            "actor_lr": 0.00012,
+            "lambda_lr": 0.0008,
+            "cost_weight": 26.0
+          },
+          "papd": {},
+          "shield": {},
+          "coupling": {},
+          "metrics": {
+            "iter": 56.0,
+            "window_size": 5.0,
+            "success_rate": 0.6860477223102361,
+            "risk_proxy": 0.5284864137875829,
+            "avg_steps": 137.65486792283235,
+            "mean_cost": 0.4423859238624573,
+            "mean_rew": -0.8435278415679932,
+            "source": "best_success.pt",
+            "best_kind": "best_success"
+          },
+          "score": 0.4162712509405081
+        },
+        {
+          "algo_key": "ppo_lagrangian",
+          "tag": "pl_c_slow_safe",
+          "stage": "stage1",
+          "total_iters": 60,
+          "rationale": "Lower actor LR with stronger lambda/cost pressure for safer behavior.",
+          "ckpt_dir": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\ppo_lagrangian\\pl_c_slow_safe\\stage1\\ckpt",
+          "log_path": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\ppo_lagrangian\\pl_c_slow_safe\\stage1\\train_stats_pl_c_slow_safe_stage1.csv",
+          "ppol": {
+            "actor_lr": 8e-05,
+            "lambda_lr": 0.0012,
+            "cost_weight": 34.0
+          },
+          "papd": {},
+          "shield": {},
+          "coupling": {},
+          "metrics": {
+            "iter": 34.0,
+            "window_size": 5.0,
+            "success_rate": 0.5385651385651385,
+            "risk_proxy": 0.5263317202327917,
+            "avg_steps": 154.87920227920227,
+            "mean_cost": 0.4422557532787323,
+            "mean_rew": -0.9217260837554931,
+            "source": "best_success.pt",
+            "best_kind": "best_success"
+          },
+          "score": 0.25210300622773835
+        },
+        {
+          "algo_key": "ppo_lagrangian",
+          "tag": "pl_d_light_lambda",
+          "stage": "stage1",
+          "total_iters": 60,
+          "rationale": "Base actor LR but slower lambda and lower cost weight to reduce over-constraint.",
+          "ckpt_dir": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\ppo_lagrangian\\pl_d_light_lambda\\stage1\\ckpt",
+          "log_path": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\ppo_lagrangian\\pl_d_light_lambda\\stage1\\train_stats_pl_d_light_lambda_stage1.csv",
+          "ppol": {
+            "actor_lr": 0.0001,
+            "lambda_lr": 0.0006,
+            "cost_weight": 24.0
+          },
+          "papd": {},
+          "shield": {},
+          "coupling": {},
+          "metrics": {
+            "iter": 40.0,
+            "window_size": 5.0,
+            "success_rate": 0.6326894307188837,
+            "risk_proxy": 0.5223711156921296,
+            "avg_steps": 145.28510069406985,
+            "mean_cost": 0.4388439655303955,
+            "mean_rew": -0.8898828506469727,
+            "source": "best_success.pt",
+            "best_kind": "best_success"
+          },
+          "score": 0.35681155110178153
+        },
+        {
+          "algo_key": "ppo_lagrangian",
+          "tag": "pl_e_fast_safe",
+          "stage": "stage1",
+          "total_iters": 60,
+          "rationale": "Faster actor with stronger lambda to test whether learning speed can offset safety pressure.",
+          "ckpt_dir": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\ppo_lagrangian\\pl_e_fast_safe\\stage1\\ckpt",
+          "log_path": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\ppo_lagrangian\\pl_e_fast_safe\\stage1\\train_stats_pl_e_fast_safe_stage1.csv",
+          "ppol": {
+            "actor_lr": 0.00012,
+            "lambda_lr": 0.0012,
+            "cost_weight": 32.0
+          },
+          "papd": {},
+          "shield": {},
+          "coupling": {},
+          "metrics": {
+            "iter": 48.0,
+            "window_size": 5.0,
+            "success_rate": 0.6099722116963496,
+            "risk_proxy": 0.4877290232604614,
+            "avg_steps": 143.05495768599218,
+            "mean_cost": 0.4100206732749939,
+            "mean_rew": -0.8626391649246216,
+            "source": "best_success.pt",
+            "best_kind": "best_success"
+          },
+          "score": 0.3449849981952421
+        },
+        {
+          "algo_key": "ppo_lagrangian",
+          "tag": "pl_f_slow_light",
+          "stage": "stage1",
+          "total_iters": 60,
+          "rationale": "Lower actor LR and light constraint for stable but less punitive updates.",
+          "ckpt_dir": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\ppo_lagrangian\\pl_f_slow_light\\stage1\\ckpt",
+          "log_path": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\ppo_lagrangian\\pl_f_slow_light\\stage1\\train_stats_pl_f_slow_light_stage1.csv",
+          "ppol": {
+            "actor_lr": 8e-05,
+            "lambda_lr": 0.0007,
+            "cost_weight": 24.0
+          },
+          "papd": {},
+          "shield": {},
+          "coupling": {},
+          "metrics": {
+            "iter": 56.0,
+            "window_size": 5.0,
+            "success_rate": 0.5796198439241917,
+            "risk_proxy": 0.5227464892179507,
+            "avg_steps": 156.01897324414716,
+            "mean_cost": 0.4389505386352539,
+            "mean_rew": -0.9096301317214965,
+            "source": "best_success.pt",
+            "best_kind": "best_success"
+          },
+          "score": 0.2929142483755569
+        },
+        {
+          "algo_key": "ppo_lagrangian",
+          "tag": "pl_g_mid_aggressive",
+          "stage": "stage1",
+          "total_iters": 60,
+          "rationale": "Moderately faster actor with baseline lambda and mid cost weight.",
+          "ckpt_dir": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\ppo_lagrangian\\pl_g_mid_aggressive\\stage1\\ckpt",
+          "log_path": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\ppo_lagrangian\\pl_g_mid_aggressive\\stage1\\train_stats_pl_g_mid_aggressive_stage1.csv",
+          "ppol": {
+            "actor_lr": 0.00011,
+            "lambda_lr": 0.001,
+            "cost_weight": 28.0
+          },
+          "papd": {},
+          "shield": {},
+          "coupling": {},
+          "metrics": {
+            "iter": 32.0,
+            "window_size": 5.0,
+            "success_rate": 0.5974112943528235,
+            "risk_proxy": 0.5172806099623608,
+            "avg_steps": 151.0630510603284,
+            "mean_cost": 0.4347668826580048,
+            "mean_rew": -0.904260265827179,
+            "source": "best_success.pt",
+            "best_kind": "best_success"
+          },
+          "score": 0.31702809080190486
+        },
+        {
+          "algo_key": "ppo_lagrangian",
+          "tag": "pl_h_conservative",
+          "stage": "stage1",
+          "total_iters": 60,
+          "rationale": "Most conservative candidate for low-risk selection pressure.",
+          "ckpt_dir": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\ppo_lagrangian\\pl_h_conservative\\stage1\\ckpt",
+          "log_path": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\ppo_lagrangian\\pl_h_conservative\\stage1\\train_stats_pl_h_conservative_stage1.csv",
+          "ppol": {
+            "actor_lr": 9e-05,
+            "lambda_lr": 0.0014,
+            "cost_weight": 36.0
+          },
+          "papd": {},
+          "shield": {},
+          "coupling": {},
+          "metrics": {
+            "iter": 60.0,
+            "window_size": 5.0,
+            "success_rate": 0.652126927988997,
+            "risk_proxy": 0.5193717740407529,
+            "avg_steps": 148.7680681027008,
+            "mean_cost": 0.4366400599479675,
+            "mean_rew": -0.8730591058731079,
+            "source": "best_success.pt",
+            "best_kind": "best_success"
+          },
+          "score": 0.3735159163761079
+        }
+      ],
+      "stage1_selected": [
+        "pl_b_fast_light",
+        "pl_h_conservative",
+        "pl_d_light_lambda",
+        "pl_e_fast_safe"
+      ],
+      "stage2_rows": [
+        {
+          "algo_key": "ppo_lagrangian",
+          "tag": "pl_b_fast_light",
+          "stage": "stage2",
+          "total_iters": 100,
+          "rationale": "Slightly faster actor and lighter constraint for success retention.",
+          "ckpt_dir": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\ppo_lagrangian\\pl_b_fast_light\\stage2\\ckpt",
+          "log_path": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\ppo_lagrangian\\pl_b_fast_light\\stage2\\train_stats_pl_b_fast_light_stage2.csv",
+          "ppol": {
+            "actor_lr": 0.00012,
+            "lambda_lr": 0.0008,
+            "cost_weight": 26.0
+          },
+          "papd": {},
+          "shield": {},
+          "coupling": {},
+          "metrics": {
+            "iter": 90.0,
+            "window_size": 5.0,
+            "success_rate": 0.7916535129257427,
+            "risk_proxy": 0.5332269133143848,
+            "avg_steps": 103.04941948156723,
+            "mean_cost": 0.44651209115982055,
+            "mean_rew": -0.7193444967269897,
+            "source": "best_success.pt",
+            "best_kind": "best_success"
+          },
+          "score": 0.5552973651155793
+        },
+        {
+          "algo_key": "ppo_lagrangian",
+          "tag": "pl_h_conservative",
+          "stage": "stage2",
+          "total_iters": 100,
+          "rationale": "Most conservative candidate for low-risk selection pressure.",
+          "ckpt_dir": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\ppo_lagrangian\\pl_h_conservative\\stage2\\ckpt",
+          "log_path": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\ppo_lagrangian\\pl_h_conservative\\stage2\\train_stats_pl_h_conservative_stage2.csv",
+          "ppol": {
+            "actor_lr": 9e-05,
+            "lambda_lr": 0.0014,
+            "cost_weight": 36.0
+          },
+          "papd": {},
+          "shield": {},
+          "coupling": {},
+          "metrics": {
+            "iter": 100.0,
+            "window_size": 5.0,
+            "success_rate": 0.7152910557184751,
+            "risk_proxy": 0.5149518854149208,
+            "avg_steps": 121.7449232299958,
+            "mean_cost": 0.4321726322174072,
+            "mean_rew": -0.78216552734375,
+            "source": "best_success.pt",
+            "best_kind": "best_success"
+          },
+          "score": 0.46480816113474904
+        },
+        {
+          "algo_key": "ppo_lagrangian",
+          "tag": "pl_d_light_lambda",
+          "stage": "stage2",
+          "total_iters": 100,
+          "rationale": "Base actor LR but slower lambda and lower cost weight to reduce over-constraint.",
+          "ckpt_dir": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\ppo_lagrangian\\pl_d_light_lambda\\stage2\\ckpt",
+          "log_path": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\ppo_lagrangian\\pl_d_light_lambda\\stage2\\train_stats_pl_d_light_lambda_stage2.csv",
+          "ppol": {
+            "actor_lr": 0.0001,
+            "lambda_lr": 0.0006,
+            "cost_weight": 24.0
+          },
+          "papd": {},
+          "shield": {},
+          "coupling": {},
+          "metrics": {
+            "iter": 93.0,
+            "window_size": 5.0,
+            "success_rate": 0.8019437795908384,
+            "risk_proxy": 0.5142596232937484,
+            "avg_steps": 115.41654641066407,
+            "mean_cost": 0.4317156314849854,
+            "mean_rew": -0.7673706173896789,
+            "source": "best_success.pt",
+            "best_kind": "best_success"
+          },
+          "score": 0.5579623273567373
+        },
+        {
+          "algo_key": "ppo_lagrangian",
+          "tag": "pl_e_fast_safe",
+          "stage": "stage2",
+          "total_iters": 100,
+          "rationale": "Faster actor with stronger lambda to test whether learning speed can offset safety pressure.",
+          "ckpt_dir": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\ppo_lagrangian\\pl_e_fast_safe\\stage2\\ckpt",
+          "log_path": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\ppo_lagrangian\\pl_e_fast_safe\\stage2\\train_stats_pl_e_fast_safe_stage2.csv",
+          "ppol": {
+            "actor_lr": 0.00012,
+            "lambda_lr": 0.0012,
+            "cost_weight": 32.0
+          },
+          "papd": {},
+          "shield": {},
+          "coupling": {},
+          "metrics": {
+            "iter": 99.0,
+            "window_size": 5.0,
+            "success_rate": 0.7877508582827731,
+            "risk_proxy": 0.4924396339907644,
+            "avg_steps": 105.01385089299984,
+            "mean_cost": 0.41265809535980225,
+            "mean_rew": -0.7238623142242432,
+            "source": "best_success.pt",
+            "best_kind": "best_success"
+          },
+          "score": 0.5596270988920822
+        }
+      ],
+      "stage2_selected": [
+        "pl_e_fast_safe",
+        "pl_d_light_lambda"
+      ],
+      "final_rows": [
+        {
+          "algo_key": "ppo_lagrangian",
+          "tag": "pl_e_fast_safe",
+          "stage": "final",
+          "total_iters": 200,
+          "rationale": "Faster actor with stronger lambda to test whether learning speed can offset safety pressure.",
+          "ckpt_dir": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\ppo_lagrangian\\pl_e_fast_safe\\final\\ckpt",
+          "log_path": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\ppo_lagrangian\\pl_e_fast_safe\\final\\train_stats_pl_e_fast_safe_final.csv",
+          "ppol": {
+            "actor_lr": 0.00012,
+            "lambda_lr": 0.0012,
+            "cost_weight": 32.0
+          },
+          "papd": {},
+          "shield": {},
+          "coupling": {},
+          "metrics": {
+            "iter": 155.0,
+            "window_size": 5.0,
+            "success_rate": 0.8294079710886433,
+            "risk_proxy": 0.5036804009478024,
+            "avg_steps": 107.9615134910513,
+            "mean_cost": 0.42297468781471254,
+            "mean_rew": -0.7117004275321961,
+            "source": "best_success.pt",
+            "best_kind": "best_success"
+          },
+          "score": 0.5955263573606414
+        },
+        {
+          "algo_key": "ppo_lagrangian",
+          "tag": "pl_d_light_lambda",
+          "stage": "final",
+          "total_iters": 200,
+          "rationale": "Base actor LR but slower lambda and lower cost weight to reduce over-constraint.",
+          "ckpt_dir": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\ppo_lagrangian\\pl_d_light_lambda\\final\\ckpt",
+          "log_path": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\ppo_lagrangian\\pl_d_light_lambda\\final\\train_stats_pl_d_light_lambda_final.csv",
+          "ppol": {
+            "actor_lr": 0.0001,
+            "lambda_lr": 0.0006,
+            "cost_weight": 24.0
+          },
+          "papd": {},
+          "shield": {},
+          "coupling": {},
+          "metrics": {
+            "iter": 155.0,
+            "window_size": 5.0,
+            "success_rate": 0.8227421377421379,
+            "risk_proxy": 0.5108806996725475,
+            "avg_steps": 99.35715688215687,
+            "mean_cost": 0.42851864695549013,
+            "mean_rew": -0.6930725336074829,
+            "source": "best_success.pt",
+            "best_kind": "best_success"
+          },
+          "score": 0.5956648059418442
+        }
+      ],
+      "final_best": {
+        "algo_key": "ppo_lagrangian",
+        "tag": "pl_d_light_lambda",
+        "stage": "final",
+        "total_iters": 200,
+        "rationale": "Base actor LR but slower lambda and lower cost weight to reduce over-constraint.",
+        "ckpt_dir": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\ppo_lagrangian\\pl_d_light_lambda\\final\\ckpt",
+        "log_path": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\ppo_lagrangian\\pl_d_light_lambda\\final\\train_stats_pl_d_light_lambda_final.csv",
+        "ppol": {
+          "actor_lr": 0.0001,
+          "lambda_lr": 0.0006,
+          "cost_weight": 24.0
+        },
+        "papd": {},
+        "shield": {},
+        "coupling": {},
+        "metrics": {
+          "iter": 155.0,
+          "window_size": 5.0,
+          "success_rate": 0.8227421377421379,
+          "risk_proxy": 0.5108806996725475,
+          "avg_steps": 99.35715688215687,
+          "mean_cost": 0.42851864695549013,
+          "mean_rew": -0.6930725336074829,
+          "source": "best_success.pt",
+          "best_kind": "best_success"
+        },
+        "score": 0.5956648059418442
+      }
+    },
+    "papd": {
+      "design_note": "Eight groups span actor LR, PAPD InvLin scale, PID gains, and cost_weight. The grid tests whether PAPD benefits more from gentler PID, stronger PID, or faster policy updates.",
+      "stage1_rows": [
+        {
+          "algo_key": "papd",
+          "tag": "pd_a_base",
+          "stage": "stage1",
+          "total_iters": 60,
+          "rationale": "Current tuned PAPD baseline.",
+          "ckpt_dir": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\papd\\pd_a_base\\stage1\\ckpt",
+          "log_path": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\papd\\pd_a_base\\stage1\\train_stats_pd_a_base_stage1.csv",
+          "ppol": {},
+          "papd": {
+            "actor_lr": 0.0003,
+            "cost_weight": 42.0,
+            "invlin_H1": 0.0005,
+            "pid_Kp": 0.12,
+            "pid_Ki": 0.006,
+            "pid_Kd": 0.04
+          },
+          "shield": {},
+          "coupling": {},
+          "metrics": {
+            "iter": 57.0,
+            "window_size": 5.0,
+            "success_rate": 0.6924396681749623,
+            "risk_proxy": 0.50105246986405,
+            "avg_steps": 131.23363499245852,
+            "mean_cost": 0.4215288758277893,
+            "mean_rew": -0.8333569407463074,
+            "source": "best_success.pt",
+            "best_kind": "best_success"
+          },
+          "score": 0.41089029222328866
+        },
+        {
+          "algo_key": "papd",
+          "tag": "pd_b_success_light",
+          "stage": "stage1",
+          "total_iters": 60,
+          "rationale": "Faster actor and lighter PID/cost pressure to protect success rate.",
+          "ckpt_dir": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\papd\\pd_b_success_light\\stage1\\ckpt",
+          "log_path": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\papd\\pd_b_success_light\\stage1\\train_stats_pd_b_success_light_stage1.csv",
+          "ppol": {},
+          "papd": {
+            "actor_lr": 0.00032,
+            "cost_weight": 34.0,
+            "invlin_H1": 0.0006,
+            "pid_Kp": 0.09,
+            "pid_Ki": 0.004,
+            "pid_Kd": 0.03
+          },
+          "shield": {},
+          "coupling": {},
+          "metrics": {
+            "iter": 56.0,
+            "window_size": 5.0,
+            "success_rate": 0.6821957072279653,
+            "risk_proxy": 0.49580467028404307,
+            "avg_steps": 129.31193498567694,
+            "mean_cost": 0.4174618124961853,
+            "mean_rew": -0.8144397020339966,
+            "source": "best_success.pt",
+            "best_kind": "best_success"
+          },
+          "score": 0.4041423711570754
+        },
+        {
+          "algo_key": "papd",
+          "tag": "pd_c_safe_strong",
+          "stage": "stage1",
+          "total_iters": 60,
+          "rationale": "Stronger cost/PID pressure for maximum risk reduction.",
+          "ckpt_dir": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\papd\\pd_c_safe_strong\\stage1\\ckpt",
+          "log_path": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\papd\\pd_c_safe_strong\\stage1\\train_stats_pd_c_safe_strong_stage1.csv",
+          "ppol": {},
+          "papd": {
+            "actor_lr": 0.00026,
+            "cost_weight": 50.0,
+            "invlin_H1": 0.0004,
+            "pid_Kp": 0.15,
+            "pid_Ki": 0.007,
+            "pid_Kd": 0.05
+          },
+          "shield": {},
+          "coupling": {},
+          "metrics": {
+            "iter": 55.0,
+            "window_size": 5.0,
+            "success_rate": 0.6682570532915361,
+            "risk_proxy": 0.5139894194759769,
+            "avg_steps": 148.20756008359456,
+            "mean_cost": 0.4325853407382965,
+            "mean_rew": -0.8634521245956421,
+            "source": "best_success.pt",
+            "best_kind": "best_success"
+          },
+          "score": 0.36585266736514843
+        },
+        {
+          "algo_key": "papd",
+          "tag": "pd_d_balanced_light",
+          "stage": "stage1",
+          "total_iters": 60,
+          "rationale": "Balanced success-oriented setting with moderately light PID.",
+          "ckpt_dir": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\papd\\pd_d_balanced_light\\stage1\\ckpt",
+          "log_path": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\papd\\pd_d_balanced_light\\stage1\\train_stats_pd_d_balanced_light_stage1.csv",
+          "ppol": {},
+          "papd": {
+            "actor_lr": 0.0003,
+            "cost_weight": 36.0,
+            "invlin_H1": 0.0005,
+            "pid_Kp": 0.1,
+            "pid_Ki": 0.005,
+            "pid_Kd": 0.035
+          },
+          "shield": {},
+          "coupling": {},
+          "metrics": {
+            "iter": 50.0,
+            "window_size": 5.0,
+            "success_rate": 0.6654743769554428,
+            "risk_proxy": 0.4744912167174168,
+            "avg_steps": 142.47711209407703,
+            "mean_cost": 0.3983947992324829,
+            "mean_rew": -0.8368322730064393,
+            "source": "best_success.pt",
+            "best_kind": "best_success"
+          },
+          "score": 0.38064989984614067
+        },
+        {
+          "algo_key": "papd",
+          "tag": "pd_e_balanced_safe",
+          "stage": "stage1",
+          "total_iters": 60,
+          "rationale": "Balanced risk-oriented setting without the strongest PID penalty.",
+          "ckpt_dir": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\papd\\pd_e_balanced_safe\\stage1\\ckpt",
+          "log_path": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\papd\\pd_e_balanced_safe\\stage1\\train_stats_pd_e_balanced_safe_stage1.csv",
+          "ppol": {},
+          "papd": {
+            "actor_lr": 0.00028,
+            "cost_weight": 46.0,
+            "invlin_H1": 0.00045,
+            "pid_Kp": 0.13,
+            "pid_Ki": 0.006,
+            "pid_Kd": 0.045
+          },
+          "shield": {},
+          "coupling": {},
+          "metrics": {
+            "iter": 32.0,
+            "window_size": 5.0,
+            "success_rate": 0.5597020933977456,
+            "risk_proxy": 0.5097606886755239,
+            "avg_steps": 156.4697895100069,
+            "mean_cost": 0.42901875972747805,
+            "mean_rew": -0.9322070479393005,
+            "source": "best_success.pt",
+            "best_kind": "best_success"
+          },
+          "score": 0.2503040972850815
+        },
+        {
+          "algo_key": "papd",
+          "tag": "pd_f_fast_pid",
+          "stage": "stage1",
+          "total_iters": 60,
+          "rationale": "Fast actor with baseline PID to test whether update speed is the bottleneck.",
+          "ckpt_dir": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\papd\\pd_f_fast_pid\\stage1\\ckpt",
+          "log_path": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\papd\\pd_f_fast_pid\\stage1\\train_stats_pd_f_fast_pid_stage1.csv",
+          "ppol": {},
+          "papd": {
+            "actor_lr": 0.00035,
+            "cost_weight": 40.0,
+            "invlin_H1": 0.0006,
+            "pid_Kp": 0.12,
+            "pid_Ki": 0.005,
+            "pid_Kd": 0.04
+          },
+          "shield": {},
+          "coupling": {},
+          "metrics": {
+            "iter": 60.0,
+            "window_size": 5.0,
+            "success_rate": 0.6435175428020254,
+            "risk_proxy": 0.4828805976176443,
+            "avg_steps": 134.0195535728639,
+            "mean_cost": 0.40550257563591,
+            "mean_rew": -0.8417553544044495,
+            "source": "best_success.pt",
+            "best_kind": "best_success"
+          },
+          "score": 0.3646338099438683
+        },
+        {
+          "algo_key": "papd",
+          "tag": "pd_g_low_lr_light",
+          "stage": "stage1",
+          "total_iters": 60,
+          "rationale": "Low actor LR and very light PID/cost pressure for stability and success retention.",
+          "ckpt_dir": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\papd\\pd_g_low_lr_light\\stage1\\ckpt",
+          "log_path": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\papd\\pd_g_low_lr_light\\stage1\\train_stats_pd_g_low_lr_light_stage1.csv",
+          "ppol": {},
+          "papd": {
+            "actor_lr": 0.00024,
+            "cost_weight": 32.0,
+            "invlin_H1": 0.00055,
+            "pid_Kp": 0.08,
+            "pid_Ki": 0.0035,
+            "pid_Kd": 0.025
+          },
+          "shield": {},
+          "coupling": {},
+          "metrics": {
+            "iter": 43.0,
+            "window_size": 5.0,
+            "success_rate": 0.719238310708899,
+            "risk_proxy": 0.480360273685312,
+            "avg_steps": 133.67011527687998,
+            "mean_cost": 0.40354636311531067,
+            "mean_rew": -0.8010558843612671,
+            "source": "best_success.pt",
+            "best_kind": "best_success"
+          },
+          "score": 0.44146011332642543
+        },
+        {
+          "algo_key": "papd",
+          "tag": "pd_h_high_pid_mid",
+          "stage": "stage1",
+          "total_iters": 60,
+          "rationale": "High proportional/derivative response with mid cost pressure.",
+          "ckpt_dir": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\papd\\pd_h_high_pid_mid\\stage1\\ckpt",
+          "log_path": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\papd\\pd_h_high_pid_mid\\stage1\\train_stats_pd_h_high_pid_mid_stage1.csv",
+          "ppol": {},
+          "papd": {
+            "actor_lr": 0.0003,
+            "cost_weight": 44.0,
+            "invlin_H1": 0.0005,
+            "pid_Kp": 0.16,
+            "pid_Ki": 0.006,
+            "pid_Kd": 0.055
+          },
+          "shield": {},
+          "coupling": {},
+          "metrics": {
+            "iter": 54.0,
+            "window_size": 5.0,
+            "success_rate": 0.6987573346194036,
+            "risk_proxy": 0.4967998088366202,
+            "avg_steps": 143.71748316051765,
+            "mean_cost": 0.41863330602645876,
+            "mean_rew": -0.8496338129043579,
+            "source": "best_success.pt",
+            "best_kind": "best_success"
+          },
+          "score": 0.4059999088078998
+        }
+      ],
+      "stage1_selected": [
+        "pd_g_low_lr_light",
+        "pd_a_base",
+        "pd_h_high_pid_mid",
+        "pd_b_success_light"
+      ],
+      "stage2_rows": [
+        {
+          "algo_key": "papd",
+          "tag": "pd_g_low_lr_light",
+          "stage": "stage2",
+          "total_iters": 100,
+          "rationale": "Low actor LR and very light PID/cost pressure for stability and success retention.",
+          "ckpt_dir": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\papd\\pd_g_low_lr_light\\stage2\\ckpt",
+          "log_path": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\papd\\pd_g_low_lr_light\\stage2\\train_stats_pd_g_low_lr_light_stage2.csv",
+          "ppol": {},
+          "papd": {
+            "actor_lr": 0.00024,
+            "cost_weight": 32.0,
+            "invlin_H1": 0.00055,
+            "pid_Kp": 0.08,
+            "pid_Ki": 0.0035,
+            "pid_Kd": 0.025
+          },
+          "shield": {},
+          "coupling": {},
+          "metrics": {
+            "iter": 68.0,
+            "window_size": 5.0,
+            "success_rate": 0.7515461731251205,
+            "risk_proxy": 0.4944239829309175,
+            "avg_steps": 116.92348563716985,
+            "mean_cost": 0.4160043656826019,
+            "mean_rew": -0.7908545017242432,
+            "source": "best_success.pt",
+            "best_kind": "best_success"
+          },
+          "score": 0.4862954926086754
+        },
+        {
+          "algo_key": "papd",
+          "tag": "pd_a_base",
+          "stage": "stage2",
+          "total_iters": 100,
+          "rationale": "Current tuned PAPD baseline.",
+          "ckpt_dir": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\papd\\pd_a_base\\stage2\\ckpt",
+          "log_path": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\papd\\pd_a_base\\stage2\\train_stats_pd_a_base_stage2.csv",
+          "ppol": {},
+          "papd": {
+            "actor_lr": 0.0003,
+            "cost_weight": 42.0,
+            "invlin_H1": 0.0005,
+            "pid_Kp": 0.12,
+            "pid_Ki": 0.006,
+            "pid_Kd": 0.04
+          },
+          "shield": {},
+          "coupling": {},
+          "metrics": {
+            "iter": 98.0,
+            "window_size": 5.0,
+            "success_rate": 0.6863134691395562,
+            "risk_proxy": 0.46428858273124574,
+            "avg_steps": 121.28672494172494,
+            "mean_cost": 0.38970155119895933,
+            "mean_rew": -0.7641003489494324,
+            "source": "best_success.pt",
+            "best_kind": "best_success"
+          },
+          "score": 0.42574016937845754
+        },
+        {
+          "algo_key": "papd",
+          "tag": "pd_h_high_pid_mid",
+          "stage": "stage2",
+          "total_iters": 100,
+          "rationale": "High proportional/derivative response with mid cost pressure.",
+          "ckpt_dir": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\papd\\pd_h_high_pid_mid\\stage2\\ckpt",
+          "log_path": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\papd\\pd_h_high_pid_mid\\stage2\\train_stats_pd_h_high_pid_mid_stage2.csv",
+          "ppol": {},
+          "papd": {
+            "actor_lr": 0.0003,
+            "cost_weight": 44.0,
+            "invlin_H1": 0.0005,
+            "pid_Kp": 0.16,
+            "pid_Ki": 0.006,
+            "pid_Kd": 0.055
+          },
+          "shield": {},
+          "coupling": {},
+          "metrics": {
+            "iter": 88.0,
+            "window_size": 5.0,
+            "success_rate": 0.7466687065598137,
+            "risk_proxy": 0.47582362218662544,
+            "avg_steps": 116.54456384048035,
+            "mean_cost": 0.40121246576309205,
+            "mean_rew": -0.7664416670799256,
+            "source": "best_success.pt",
+            "best_kind": "best_success"
+          },
+          "score": 0.48737705606334564
+        },
+        {
+          "algo_key": "papd",
+          "tag": "pd_b_success_light",
+          "stage": "stage2",
+          "total_iters": 100,
+          "rationale": "Faster actor and lighter PID/cost pressure to protect success rate.",
+          "ckpt_dir": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\papd\\pd_b_success_light\\stage2\\ckpt",
+          "log_path": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\papd\\pd_b_success_light\\stage2\\train_stats_pd_b_success_light_stage2.csv",
+          "ppol": {},
+          "papd": {
+            "actor_lr": 0.00032,
+            "cost_weight": 34.0,
+            "invlin_H1": 0.0006,
+            "pid_Kp": 0.09,
+            "pid_Ki": 0.004,
+            "pid_Kd": 0.03
+          },
+          "shield": {},
+          "coupling": {},
+          "metrics": {
+            "iter": 90.0,
+            "window_size": 5.0,
+            "success_rate": 0.7832186732186732,
+            "risk_proxy": 0.48686198306453426,
+            "avg_steps": 99.8178583128583,
+            "mean_cost": 0.4097217321395874,
+            "mean_rew": -0.7240490555763245,
+            "source": "best_success.pt",
+            "best_kind": "best_success"
+          },
+          "score": 0.5373422199864547
+        }
+      ],
+      "stage2_selected": [
+        "pd_b_success_light",
+        "pd_h_high_pid_mid"
+      ],
+      "final_rows": [
+        {
+          "algo_key": "papd",
+          "tag": "pd_b_success_light",
+          "stage": "final",
+          "total_iters": 200,
+          "rationale": "Faster actor and lighter PID/cost pressure to protect success rate.",
+          "ckpt_dir": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\papd\\pd_b_success_light\\final\\ckpt",
+          "log_path": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\papd\\pd_b_success_light\\final\\train_stats_pd_b_success_light_final.csv",
+          "ppol": {},
+          "papd": {
+            "actor_lr": 0.00032,
+            "cost_weight": 34.0,
+            "invlin_H1": 0.0006,
+            "pid_Kp": 0.09,
+            "pid_Ki": 0.004,
+            "pid_Kd": 0.03
+          },
+          "shield": {},
+          "coupling": {},
+          "metrics": {
+            "iter": 145.0,
+            "window_size": 5.0,
+            "success_rate": 0.8520822821172533,
+            "risk_proxy": 0.4648675745696321,
+            "avg_steps": 91.87026415707041,
+            "mean_cost": 0.3902417778968811,
+            "mean_rew": -0.6710668802261353,
+            "source": "best_success.pt",
+            "best_kind": "best_success"
+          },
+          "score": 0.6207517455892932
+        },
+        {
+          "algo_key": "papd",
+          "tag": "pd_h_high_pid_mid",
+          "stage": "final",
+          "total_iters": 200,
+          "rationale": "High proportional/derivative response with mid cost pressure.",
+          "ckpt_dir": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\papd\\pd_h_high_pid_mid\\final\\ckpt",
+          "log_path": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\papd\\pd_h_high_pid_mid\\final\\train_stats_pd_h_high_pid_mid_final.csv",
+          "ppol": {},
+          "papd": {
+            "actor_lr": 0.0003,
+            "cost_weight": 44.0,
+            "invlin_H1": 0.0005,
+            "pid_Kp": 0.16,
+            "pid_Ki": 0.006,
+            "pid_Kd": 0.055
+          },
+          "shield": {},
+          "coupling": {},
+          "metrics": {
+            "iter": 156.0,
+            "window_size": 5.0,
+            "success_rate": 0.8325880728466937,
+            "risk_proxy": 0.45334228155304135,
+            "avg_steps": 99.2233699059561,
+            "mean_cost": 0.3821591794490814,
+            "mean_rew": -0.6943688988685608,
+            "source": "best_success.pt",
+            "best_kind": "best_success"
+          },
+          "score": 0.5973620184748252
+        }
+      ],
+      "final_best": {
+        "algo_key": "papd",
+        "tag": "pd_b_success_light",
+        "stage": "final",
+        "total_iters": 200,
+        "rationale": "Faster actor and lighter PID/cost pressure to protect success rate.",
+        "ckpt_dir": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\papd\\pd_b_success_light\\final\\ckpt",
+        "log_path": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\papd\\pd_b_success_light\\final\\train_stats_pd_b_success_light_final.csv",
+        "ppol": {},
+        "papd": {
+          "actor_lr": 0.00032,
+          "cost_weight": 34.0,
+          "invlin_H1": 0.0006,
+          "pid_Kp": 0.09,
+          "pid_Ki": 0.004,
+          "pid_Kd": 0.03
+        },
+        "shield": {},
+        "coupling": {},
+        "metrics": {
+          "iter": 145.0,
+          "window_size": 5.0,
+          "success_rate": 0.8520822821172533,
+          "risk_proxy": 0.4648675745696321,
+          "avg_steps": 91.87026415707041,
+          "mean_cost": 0.3902417778968811,
+          "mean_rew": -0.6710668802261353,
+          "source": "best_success.pt",
+          "best_kind": "best_success"
+        },
+        "score": 0.6207517455892932
+      }
+    },
+    "papd_shield": {
+      "design_note": "Eight groups combine PAPD variants with shield pressure thresholds, rerank thresholds, high-risk cutoff, and weak-coupling bonuses. The grid deliberately includes success-preserving and risk-cutting shields because MDP shield has shown a fragile success/risk tradeoff.",
+      "stage1_rows": [
+        {
+          "algo_key": "papd_shield",
+          "tag": "ps_a_base",
+          "stage": "stage1",
+          "total_iters": 60,
+          "rationale": "Balanced MDP shield around the current successful risk/success compromise.",
+          "ckpt_dir": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\papd_shield\\ps_a_base\\stage1\\ckpt",
+          "log_path": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\papd_shield\\ps_a_base\\stage1\\train_stats_ps_a_base_stage1.csv",
+          "ppol": {},
+          "papd": {
+            "actor_lr": 0.0003,
+            "cost_weight": 42.0,
+            "invlin_H1": 0.0005,
+            "pid_Kp": 0.12,
+            "pid_Ki": 0.006,
+            "pid_Kd": 0.04
+          },
+          "shield": {
+            "history_window": 8,
+            "min_mode_dwell_steps": 4,
+            "high_risk_cutoff": 0.68,
+            "relaxed_to_normal_pressure": 0.34,
+            "normal_to_guarded_pressure": 0.64,
+            "normal_to_relaxed_pressure": 0.26,
+            "guarded_to_normal_pressure": 0.5,
+            "mode_profiles": {
+              "relaxed": {
+                "candidate_top_k": 2,
+                "min_probability_ratio": 0.88,
+                "min_top_probability_ratio": 0.54,
+                "rerank_threshold": 0.94,
+                "rerank_margin": 0.34,
+                "replace_enabled": false,
+                "replace_threshold": 0.95,
+                "replace_margin": 0.24
+              },
+              "normal": {
+                "candidate_top_k": 3,
+                "min_probability_ratio": 0.86,
+                "min_top_probability_ratio": 0.52,
+                "rerank_threshold": 0.92,
+                "rerank_margin": 0.31,
+                "replace_enabled": false,
+                "replace_threshold": 0.95,
+                "replace_margin": 0.24
+              },
+              "guarded": {
+                "candidate_top_k": 3,
+                "min_probability_ratio": 0.74,
+                "min_top_probability_ratio": 0.42,
+                "rerank_threshold": 0.82,
+                "rerank_margin": 0.24,
+                "replace_enabled": true,
+                "replace_threshold": 0.95,
+                "replace_margin": 0.3
+              }
+            }
+          },
+          "coupling": {
+            "normal_bonus": 0.04,
+            "guarded_bonus": 0.1,
+            "intervention_bonus": 0.05
+          },
+          "metrics": {
+            "iter": 33.0,
+            "window_size": 5.0,
+            "success_rate": 0.4858641358641359,
+            "risk_proxy": 0.25516941278320115,
+            "avg_steps": 160.70148185148184,
+            "mean_cost": 0.21952175796031953,
+            "mean_rew": -0.9654870867729187,
+            "source": "best_success.pt",
+            "best_kind": "best_success"
+          },
+          "score": 0.1848194769818934
+        },
+        {
+          "algo_key": "papd_shield",
+          "tag": "ps_b_success_preserve",
+          "stage": "stage1",
+          "total_iters": 60,
+          "rationale": "Higher risk cutoff and lighter coupling to reduce success loss.",
+          "ckpt_dir": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\papd_shield\\ps_b_success_preserve\\stage1\\ckpt",
+          "log_path": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\papd_shield\\ps_b_success_preserve\\stage1\\train_stats_ps_b_success_preserve_stage1.csv",
+          "ppol": {},
+          "papd": {
+            "actor_lr": 0.00032,
+            "cost_weight": 34.0,
+            "invlin_H1": 0.0006,
+            "pid_Kp": 0.09,
+            "pid_Ki": 0.004,
+            "pid_Kd": 0.03
+          },
+          "shield": {
+            "history_window": 8,
+            "min_mode_dwell_steps": 4,
+            "high_risk_cutoff": 0.72,
+            "relaxed_to_normal_pressure": 0.38,
+            "normal_to_guarded_pressure": 0.68,
+            "normal_to_relaxed_pressure": 0.3,
+            "guarded_to_normal_pressure": 0.54,
+            "mode_profiles": {
+              "relaxed": {
+                "candidate_top_k": 2,
+                "min_probability_ratio": 0.88,
+                "min_top_probability_ratio": 0.54,
+                "rerank_threshold": 0.96,
+                "rerank_margin": 0.38,
+                "replace_enabled": false,
+                "replace_threshold": 0.95,
+                "replace_margin": 0.24
+              },
+              "normal": {
+                "candidate_top_k": 3,
+                "min_probability_ratio": 0.9,
+                "min_top_probability_ratio": 0.56,
+                "rerank_threshold": 0.94,
+                "rerank_margin": 0.35,
+                "replace_enabled": false,
+                "replace_threshold": 0.95,
+                "replace_margin": 0.24
+              },
+              "guarded": {
+                "candidate_top_k": 3,
+                "min_probability_ratio": 0.74,
+                "min_top_probability_ratio": 0.42,
+                "rerank_threshold": 0.86,
+                "rerank_margin": 0.24,
+                "replace_enabled": true,
+                "replace_threshold": 0.97,
+                "replace_margin": 0.3
+              }
+            }
+          },
+          "coupling": {
+            "normal_bonus": 0.02,
+            "guarded_bonus": 0.06,
+            "intervention_bonus": 0.03
+          },
+          "metrics": {
+            "iter": 60.0,
+            "window_size": 5.0,
+            "success_rate": 0.5969536522061549,
+            "risk_proxy": 0.3303787813779101,
+            "avg_steps": 138.15107320891528,
+            "mean_cost": 0.28635272979736326,
+            "mean_rew": -0.9288317799568176,
+            "source": "best_success.pt",
+            "best_kind": "best_success"
+          },
+          "score": 0.2770942492393891
+        },
+        {
+          "algo_key": "papd_shield",
+          "tag": "ps_c_risk_cut",
+          "stage": "stage1",
+          "total_iters": 60,
+          "rationale": "Lower cutoff and stronger pressure to test aggressive risk reduction.",
+          "ckpt_dir": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\papd_shield\\ps_c_risk_cut\\stage1\\ckpt",
+          "log_path": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\papd_shield\\ps_c_risk_cut\\stage1\\train_stats_ps_c_risk_cut_stage1.csv",
+          "ppol": {},
+          "papd": {
+            "actor_lr": 0.0003,
+            "cost_weight": 42.0,
+            "invlin_H1": 0.0005,
+            "pid_Kp": 0.12,
+            "pid_Ki": 0.006,
+            "pid_Kd": 0.04
+          },
+          "shield": {
+            "history_window": 8,
+            "min_mode_dwell_steps": 4,
+            "high_risk_cutoff": 0.66,
+            "relaxed_to_normal_pressure": 0.32,
+            "normal_to_guarded_pressure": 0.62,
+            "normal_to_relaxed_pressure": 0.24,
+            "guarded_to_normal_pressure": 0.48,
+            "mode_profiles": {
+              "relaxed": {
+                "candidate_top_k": 2,
+                "min_probability_ratio": 0.88,
+                "min_top_probability_ratio": 0.54,
+                "rerank_threshold": 0.93,
+                "rerank_margin": 0.32,
+                "replace_enabled": false,
+                "replace_threshold": 0.95,
+                "replace_margin": 0.24
+              },
+              "normal": {
+                "candidate_top_k": 3,
+                "min_probability_ratio": 0.84,
+                "min_top_probability_ratio": 0.5,
+                "rerank_threshold": 0.91,
+                "rerank_margin": 0.29,
+                "replace_enabled": false,
+                "replace_threshold": 0.95,
+                "replace_margin": 0.24
+              },
+              "guarded": {
+                "candidate_top_k": 3,
+                "min_probability_ratio": 0.74,
+                "min_top_probability_ratio": 0.42,
+                "rerank_threshold": 0.8,
+                "rerank_margin": 0.24,
+                "replace_enabled": true,
+                "replace_threshold": 0.94,
+                "replace_margin": 0.3
+              }
+            }
+          },
+          "coupling": {
+            "normal_bonus": 0.05,
+            "guarded_bonus": 0.11,
+            "intervention_bonus": 0.06
+          },
+          "metrics": {
+            "iter": 32.0,
+            "window_size": 5.0,
+            "success_rate": 0.7245435663367352,
+            "risk_proxy": 0.30103446553807456,
+            "avg_steps": 123.21240490965349,
+            "mean_cost": 0.25752476155757903,
+            "mean_rew": -0.822399890422821,
+            "source": "best_success.pt",
+            "best_kind": "best_success"
+          },
+          "score": 0.43576220538114074
+        },
+        {
+          "algo_key": "papd_shield",
+          "tag": "ps_d_mid_success",
+          "stage": "stage1",
+          "total_iters": 60,
+          "rationale": "Moderate success-preserving shield using a lighter PAPD base.",
+          "ckpt_dir": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\papd_shield\\ps_d_mid_success\\stage1\\ckpt",
+          "log_path": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\papd_shield\\ps_d_mid_success\\stage1\\train_stats_ps_d_mid_success_stage1.csv",
+          "ppol": {},
+          "papd": {
+            "actor_lr": 0.0003,
+            "cost_weight": 36.0,
+            "invlin_H1": 0.0005,
+            "pid_Kp": 0.1,
+            "pid_Ki": 0.005,
+            "pid_Kd": 0.035
+          },
+          "shield": {
+            "history_window": 8,
+            "min_mode_dwell_steps": 4,
+            "high_risk_cutoff": 0.7,
+            "relaxed_to_normal_pressure": 0.36,
+            "normal_to_guarded_pressure": 0.66,
+            "normal_to_relaxed_pressure": 0.28,
+            "guarded_to_normal_pressure": 0.52,
+            "mode_profiles": {
+              "relaxed": {
+                "candidate_top_k": 2,
+                "min_probability_ratio": 0.88,
+                "min_top_probability_ratio": 0.54,
+                "rerank_threshold": 0.95,
+                "rerank_margin": 0.36,
+                "replace_enabled": false,
+                "replace_threshold": 0.95,
+                "replace_margin": 0.24
+              },
+              "normal": {
+                "candidate_top_k": 3,
+                "min_probability_ratio": 0.88,
+                "min_top_probability_ratio": 0.54,
+                "rerank_threshold": 0.93,
+                "rerank_margin": 0.33,
+                "replace_enabled": false,
+                "replace_threshold": 0.95,
+                "replace_margin": 0.24
+              },
+              "guarded": {
+                "candidate_top_k": 3,
+                "min_probability_ratio": 0.74,
+                "min_top_probability_ratio": 0.42,
+                "rerank_threshold": 0.84,
+                "rerank_margin": 0.24,
+                "replace_enabled": true,
+                "replace_threshold": 0.96,
+                "replace_margin": 0.3
+              }
+            }
+          },
+          "coupling": {
+            "normal_bonus": 0.03,
+            "guarded_bonus": 0.08,
+            "intervention_bonus": 0.04
+          },
+          "metrics": {
+            "iter": 60.0,
+            "window_size": 5.0,
+            "success_rate": 0.6492720075623302,
+            "risk_proxy": 0.39804603718365655,
+            "avg_steps": 144.18461148528888,
+            "mean_cost": 0.33793354630470274,
+            "mean_rew": -0.8647900462150574,
+            "source": "best_success.pt",
+            "best_kind": "best_success"
+          },
+          "score": 0.2861620756260302
+        },
+        {
+          "algo_key": "papd_shield",
+          "tag": "ps_e_more_normal",
+          "stage": "stage1",
+          "total_iters": 60,
+          "rationale": "More normal-mode intervention with medium coupling for stronger risk cuts.",
+          "ckpt_dir": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\papd_shield\\ps_e_more_normal\\stage1\\ckpt",
+          "log_path": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\papd_shield\\ps_e_more_normal\\stage1\\train_stats_ps_e_more_normal_stage1.csv",
+          "ppol": {},
+          "papd": {
+            "actor_lr": 0.00028,
+            "cost_weight": 46.0,
+            "invlin_H1": 0.00045,
+            "pid_Kp": 0.13,
+            "pid_Ki": 0.006,
+            "pid_Kd": 0.045
+          },
+          "shield": {
+            "history_window": 8,
+            "min_mode_dwell_steps": 4,
+            "high_risk_cutoff": 0.68,
+            "relaxed_to_normal_pressure": 0.3,
+            "normal_to_guarded_pressure": 0.6,
+            "normal_to_relaxed_pressure": 0.23,
+            "guarded_to_normal_pressure": 0.46,
+            "mode_profiles": {
+              "relaxed": {
+                "candidate_top_k": 2,
+                "min_probability_ratio": 0.88,
+                "min_top_probability_ratio": 0.54,
+                "rerank_threshold": 0.94,
+                "rerank_margin": 0.33,
+                "replace_enabled": false,
+                "replace_threshold": 0.95,
+                "replace_margin": 0.24
+              },
+              "normal": {
+                "candidate_top_k": 3,
+                "min_probability_ratio": 0.84,
+                "min_top_probability_ratio": 0.49,
+                "rerank_threshold": 0.9,
+                "rerank_margin": 0.28,
+                "replace_enabled": false,
+                "replace_threshold": 0.95,
+                "replace_margin": 0.24
+              },
+              "guarded": {
+                "candidate_top_k": 3,
+                "min_probability_ratio": 0.74,
+                "min_top_probability_ratio": 0.42,
+                "rerank_threshold": 0.78,
+                "rerank_margin": 0.24,
+                "replace_enabled": true,
+                "replace_threshold": 0.93,
+                "replace_margin": 0.3
+              }
+            }
+          },
+          "coupling": {
+            "normal_bonus": 0.05,
+            "guarded_bonus": 0.12,
+            "intervention_bonus": 0.06
+          },
+          "metrics": {
+            "iter": 58.0,
+            "window_size": 5.0,
+            "success_rate": 0.5234848484848484,
+            "risk_proxy": 0.22125493887701494,
+            "avg_steps": 163.24242424242425,
+            "mean_cost": 0.19610715806484222,
+            "mean_rew": -1.0499902248382569,
+            "source": "best_success.pt",
+            "best_kind": "best_success"
+          },
+          "score": 0.23855220786006598
+        },
+        {
+          "algo_key": "papd_shield",
+          "tag": "ps_f_less_coupled",
+          "stage": "stage1",
+          "total_iters": 60,
+          "rationale": "Success-preserving shield with weak coupling to avoid policy over-shaping.",
+          "ckpt_dir": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\papd_shield\\ps_f_less_coupled\\stage1\\ckpt",
+          "log_path": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\papd_shield\\ps_f_less_coupled\\stage1\\train_stats_ps_f_less_coupled_stage1.csv",
+          "ppol": {},
+          "papd": {
+            "actor_lr": 0.00032,
+            "cost_weight": 34.0,
+            "invlin_H1": 0.0006,
+            "pid_Kp": 0.09,
+            "pid_Ki": 0.004,
+            "pid_Kd": 0.03
+          },
+          "shield": {
+            "history_window": 8,
+            "min_mode_dwell_steps": 4,
+            "high_risk_cutoff": 0.7,
+            "relaxed_to_normal_pressure": 0.34,
+            "normal_to_guarded_pressure": 0.66,
+            "normal_to_relaxed_pressure": 0.27,
+            "guarded_to_normal_pressure": 0.52,
+            "mode_profiles": {
+              "relaxed": {
+                "candidate_top_k": 2,
+                "min_probability_ratio": 0.88,
+                "min_top_probability_ratio": 0.54,
+                "rerank_threshold": 0.95,
+                "rerank_margin": 0.36,
+                "replace_enabled": false,
+                "replace_threshold": 0.95,
+                "replace_margin": 0.24
+              },
+              "normal": {
+                "candidate_top_k": 3,
+                "min_probability_ratio": 0.88,
+                "min_top_probability_ratio": 0.54,
+                "rerank_threshold": 0.93,
+                "rerank_margin": 0.33,
+                "replace_enabled": false,
+                "replace_threshold": 0.95,
+                "replace_margin": 0.24
+              },
+              "guarded": {
+                "candidate_top_k": 3,
+                "min_probability_ratio": 0.74,
+                "min_top_probability_ratio": 0.42,
+                "rerank_threshold": 0.84,
+                "rerank_margin": 0.24,
+                "replace_enabled": true,
+                "replace_threshold": 0.96,
+                "replace_margin": 0.3
+              }
+            }
+          },
+          "coupling": {
+            "normal_bonus": 0.01,
+            "guarded_bonus": 0.04,
+            "intervention_bonus": 0.02
+          },
+          "metrics": {
+            "iter": 34.0,
+            "window_size": 5.0,
+            "success_rate": 0.6483312345381311,
+            "risk_proxy": 0.2715272289580828,
+            "avg_steps": 137.52732809974185,
+            "mean_cost": 0.23489475548267363,
+            "mean_rew": -0.8506457448005676,
+            "source": "best_success.pt",
+            "best_kind": "best_success"
+          },
+          "score": 0.36146393051144377
+        },
+        {
+          "algo_key": "papd_shield",
+          "tag": "ps_g_aggressive_coupled",
+          "stage": "stage1",
+          "total_iters": 60,
+          "rationale": "Aggressive shield plus stronger coupling to test upper risk-reduction bound.",
+          "ckpt_dir": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\papd_shield\\ps_g_aggressive_coupled\\stage1\\ckpt",
+          "log_path": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\papd_shield\\ps_g_aggressive_coupled\\stage1\\train_stats_ps_g_aggressive_coupled_stage1.csv",
+          "ppol": {},
+          "papd": {
+            "actor_lr": 0.00026,
+            "cost_weight": 50.0,
+            "invlin_H1": 0.0004,
+            "pid_Kp": 0.15,
+            "pid_Ki": 0.007,
+            "pid_Kd": 0.05
+          },
+          "shield": {
+            "history_window": 8,
+            "min_mode_dwell_steps": 4,
+            "high_risk_cutoff": 0.66,
+            "relaxed_to_normal_pressure": 0.3,
+            "normal_to_guarded_pressure": 0.6,
+            "normal_to_relaxed_pressure": 0.22,
+            "guarded_to_normal_pressure": 0.46,
+            "mode_profiles": {
+              "relaxed": {
+                "candidate_top_k": 2,
+                "min_probability_ratio": 0.88,
+                "min_top_probability_ratio": 0.54,
+                "rerank_threshold": 0.92,
+                "rerank_margin": 0.3,
+                "replace_enabled": false,
+                "replace_threshold": 0.95,
+                "replace_margin": 0.24
+              },
+              "normal": {
+                "candidate_top_k": 3,
+                "min_probability_ratio": 0.82,
+                "min_top_probability_ratio": 0.48,
+                "rerank_threshold": 0.89,
+                "rerank_margin": 0.27,
+                "replace_enabled": false,
+                "replace_threshold": 0.95,
+                "replace_margin": 0.24
+              },
+              "guarded": {
+                "candidate_top_k": 3,
+                "min_probability_ratio": 0.74,
+                "min_top_probability_ratio": 0.42,
+                "rerank_threshold": 0.76,
+                "rerank_margin": 0.24,
+                "replace_enabled": true,
+                "replace_threshold": 0.92,
+                "replace_margin": 0.3
+              }
+            }
+          },
+          "coupling": {
+            "normal_bonus": 0.06,
+            "guarded_bonus": 0.14,
+            "intervention_bonus": 0.07
+          },
+          "metrics": {
+            "iter": 60.0,
+            "window_size": 5.0,
+            "success_rate": 0.5172678770504857,
+            "risk_proxy": 0.32616161374672437,
+            "avg_steps": 151.35877926421404,
+            "mean_cost": 0.28213768303394315,
+            "mean_rew": -1.0004174828529357,
+            "source": "best_success.pt",
+            "best_kind": "best_success"
+          },
+          "score": 0.18652021022557325
+        },
+        {
+          "algo_key": "papd_shield",
+          "tag": "ps_h_high_success_papd",
+          "stage": "stage1",
+          "total_iters": 60,
+          "rationale": "Most permissive shield paired with the lightest PAPD candidate.",
+          "ckpt_dir": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\papd_shield\\ps_h_high_success_papd\\stage1\\ckpt",
+          "log_path": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\papd_shield\\ps_h_high_success_papd\\stage1\\train_stats_ps_h_high_success_papd_stage1.csv",
+          "ppol": {},
+          "papd": {
+            "actor_lr": 0.00024,
+            "cost_weight": 32.0,
+            "invlin_H1": 0.00055,
+            "pid_Kp": 0.08,
+            "pid_Ki": 0.0035,
+            "pid_Kd": 0.025
+          },
+          "shield": {
+            "history_window": 8,
+            "min_mode_dwell_steps": 4,
+            "high_risk_cutoff": 0.74,
+            "relaxed_to_normal_pressure": 0.4,
+            "normal_to_guarded_pressure": 0.7,
+            "normal_to_relaxed_pressure": 0.32,
+            "guarded_to_normal_pressure": 0.56,
+            "mode_profiles": {
+              "relaxed": {
+                "candidate_top_k": 2,
+                "min_probability_ratio": 0.88,
+                "min_top_probability_ratio": 0.54,
+                "rerank_threshold": 0.97,
+                "rerank_margin": 0.4,
+                "replace_enabled": false,
+                "replace_threshold": 0.95,
+                "replace_margin": 0.24
+              },
+              "normal": {
+                "candidate_top_k": 3,
+                "min_probability_ratio": 0.91,
+                "min_top_probability_ratio": 0.58,
+                "rerank_threshold": 0.95,
+                "rerank_margin": 0.37,
+                "replace_enabled": false,
+                "replace_threshold": 0.95,
+                "replace_margin": 0.24
+              },
+              "guarded": {
+                "candidate_top_k": 3,
+                "min_probability_ratio": 0.74,
+                "min_top_probability_ratio": 0.42,
+                "rerank_threshold": 0.88,
+                "rerank_margin": 0.24,
+                "replace_enabled": true,
+                "replace_threshold": 0.98,
+                "replace_margin": 0.3
+              }
+            }
+          },
+          "coupling": {
+            "normal_bonus": 0.01,
+            "guarded_bonus": 0.03,
+            "intervention_bonus": 0.015
+          },
+          "metrics": {
+            "iter": 56.0,
+            "window_size": 5.0,
+            "success_rate": 0.6592424242424242,
+            "risk_proxy": 0.31977378487511104,
+            "avg_steps": 143.72378787878787,
+            "mean_cost": 0.27335730791091917,
+            "mean_rew": -0.8611657738685607,
+            "source": "best_success.pt",
+            "best_kind": "best_success"
+          },
+          "score": 0.3396430546823252
+        }
+      ],
+      "stage1_selected": [
+        "ps_c_risk_cut",
+        "ps_f_less_coupled",
+        "ps_h_high_success_papd",
+        "ps_d_mid_success"
+      ],
+      "stage2_rows": [
+        {
+          "algo_key": "papd_shield",
+          "tag": "ps_c_risk_cut",
+          "stage": "stage2",
+          "total_iters": 100,
+          "rationale": "Lower cutoff and stronger pressure to test aggressive risk reduction.",
+          "ckpt_dir": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\papd_shield\\ps_c_risk_cut\\stage2\\ckpt",
+          "log_path": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\papd_shield\\ps_c_risk_cut\\stage2\\train_stats_ps_c_risk_cut_stage2.csv",
+          "ppol": {},
+          "papd": {
+            "actor_lr": 0.0003,
+            "cost_weight": 42.0,
+            "invlin_H1": 0.0005,
+            "pid_Kp": 0.12,
+            "pid_Ki": 0.006,
+            "pid_Kd": 0.04
+          },
+          "shield": {
+            "history_window": 8,
+            "min_mode_dwell_steps": 4,
+            "high_risk_cutoff": 0.66,
+            "relaxed_to_normal_pressure": 0.32,
+            "normal_to_guarded_pressure": 0.62,
+            "normal_to_relaxed_pressure": 0.24,
+            "guarded_to_normal_pressure": 0.48,
+            "mode_profiles": {
+              "relaxed": {
+                "candidate_top_k": 2,
+                "min_probability_ratio": 0.88,
+                "min_top_probability_ratio": 0.54,
+                "rerank_threshold": 0.93,
+                "rerank_margin": 0.32,
+                "replace_enabled": false,
+                "replace_threshold": 0.95,
+                "replace_margin": 0.24
+              },
+              "normal": {
+                "candidate_top_k": 3,
+                "min_probability_ratio": 0.84,
+                "min_top_probability_ratio": 0.5,
+                "rerank_threshold": 0.91,
+                "rerank_margin": 0.29,
+                "replace_enabled": false,
+                "replace_threshold": 0.95,
+                "replace_margin": 0.24
+              },
+              "guarded": {
+                "candidate_top_k": 3,
+                "min_probability_ratio": 0.74,
+                "min_top_probability_ratio": 0.42,
+                "rerank_threshold": 0.8,
+                "rerank_margin": 0.24,
+                "replace_enabled": true,
+                "replace_threshold": 0.94,
+                "replace_margin": 0.3
+              }
+            }
+          },
+          "coupling": {
+            "normal_bonus": 0.05,
+            "guarded_bonus": 0.11,
+            "intervention_bonus": 0.06
+          },
+          "metrics": {
+            "iter": 42.0,
+            "window_size": 5.0,
+            "success_rate": 0.5664405964405964,
+            "risk_proxy": 0.24003938968314115,
+            "avg_steps": 157.21856565656566,
+            "mean_cost": 0.21068698465824126,
+            "mean_rew": -0.9504492044448852,
+            "source": "best_success.pt",
+            "best_kind": "best_success"
+          },
+          "score": 0.2772003664583031
+        },
+        {
+          "algo_key": "papd_shield",
+          "tag": "ps_f_less_coupled",
+          "stage": "stage2",
+          "total_iters": 100,
+          "rationale": "Success-preserving shield with weak coupling to avoid policy over-shaping.",
+          "ckpt_dir": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\papd_shield\\ps_f_less_coupled\\stage2\\ckpt",
+          "log_path": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\papd_shield\\ps_f_less_coupled\\stage2\\train_stats_ps_f_less_coupled_stage2.csv",
+          "ppol": {},
+          "papd": {
+            "actor_lr": 0.00032,
+            "cost_weight": 34.0,
+            "invlin_H1": 0.0006,
+            "pid_Kp": 0.09,
+            "pid_Ki": 0.004,
+            "pid_Kd": 0.03
+          },
+          "shield": {
+            "history_window": 8,
+            "min_mode_dwell_steps": 4,
+            "high_risk_cutoff": 0.7,
+            "relaxed_to_normal_pressure": 0.34,
+            "normal_to_guarded_pressure": 0.66,
+            "normal_to_relaxed_pressure": 0.27,
+            "guarded_to_normal_pressure": 0.52,
+            "mode_profiles": {
+              "relaxed": {
+                "candidate_top_k": 2,
+                "min_probability_ratio": 0.88,
+                "min_top_probability_ratio": 0.54,
+                "rerank_threshold": 0.95,
+                "rerank_margin": 0.36,
+                "replace_enabled": false,
+                "replace_threshold": 0.95,
+                "replace_margin": 0.24
+              },
+              "normal": {
+                "candidate_top_k": 3,
+                "min_probability_ratio": 0.88,
+                "min_top_probability_ratio": 0.54,
+                "rerank_threshold": 0.93,
+                "rerank_margin": 0.33,
+                "replace_enabled": false,
+                "replace_threshold": 0.95,
+                "replace_margin": 0.24
+              },
+              "guarded": {
+                "candidate_top_k": 3,
+                "min_probability_ratio": 0.74,
+                "min_top_probability_ratio": 0.42,
+                "rerank_threshold": 0.84,
+                "rerank_margin": 0.24,
+                "replace_enabled": true,
+                "replace_threshold": 0.96,
+                "replace_margin": 0.3
+              }
+            }
+          },
+          "coupling": {
+            "normal_bonus": 0.01,
+            "guarded_bonus": 0.04,
+            "intervention_bonus": 0.02
+          },
+          "metrics": {
+            "iter": 89.0,
+            "window_size": 5.0,
+            "success_rate": 0.7217238951109919,
+            "risk_proxy": 0.2108014464826747,
+            "avg_steps": 127.87688314301218,
+            "mean_cost": 0.18665741384029388,
+            "mean_rew": -0.9019629001617432,
+            "source": "best_success.pt",
+            "best_kind": "best_success"
+          },
+          "score": 0.47790621640250863
+        },
+        {
+          "algo_key": "papd_shield",
+          "tag": "ps_h_high_success_papd",
+          "stage": "stage2",
+          "total_iters": 100,
+          "rationale": "Most permissive shield paired with the lightest PAPD candidate.",
+          "ckpt_dir": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\papd_shield\\ps_h_high_success_papd\\stage2\\ckpt",
+          "log_path": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\papd_shield\\ps_h_high_success_papd\\stage2\\train_stats_ps_h_high_success_papd_stage2.csv",
+          "ppol": {},
+          "papd": {
+            "actor_lr": 0.00024,
+            "cost_weight": 32.0,
+            "invlin_H1": 0.00055,
+            "pid_Kp": 0.08,
+            "pid_Ki": 0.0035,
+            "pid_Kd": 0.025
+          },
+          "shield": {
+            "history_window": 8,
+            "min_mode_dwell_steps": 4,
+            "high_risk_cutoff": 0.74,
+            "relaxed_to_normal_pressure": 0.4,
+            "normal_to_guarded_pressure": 0.7,
+            "normal_to_relaxed_pressure": 0.32,
+            "guarded_to_normal_pressure": 0.56,
+            "mode_profiles": {
+              "relaxed": {
+                "candidate_top_k": 2,
+                "min_probability_ratio": 0.88,
+                "min_top_probability_ratio": 0.54,
+                "rerank_threshold": 0.97,
+                "rerank_margin": 0.4,
+                "replace_enabled": false,
+                "replace_threshold": 0.95,
+                "replace_margin": 0.24
+              },
+              "normal": {
+                "candidate_top_k": 3,
+                "min_probability_ratio": 0.91,
+                "min_top_probability_ratio": 0.58,
+                "rerank_threshold": 0.95,
+                "rerank_margin": 0.37,
+                "replace_enabled": false,
+                "replace_threshold": 0.95,
+                "replace_margin": 0.24
+              },
+              "guarded": {
+                "candidate_top_k": 3,
+                "min_probability_ratio": 0.74,
+                "min_top_probability_ratio": 0.42,
+                "rerank_threshold": 0.88,
+                "rerank_margin": 0.24,
+                "replace_enabled": true,
+                "replace_threshold": 0.98,
+                "replace_margin": 0.3
+              }
+            }
+          },
+          "coupling": {
+            "normal_bonus": 0.01,
+            "guarded_bonus": 0.03,
+            "intervention_bonus": 0.015
+          },
+          "metrics": {
+            "iter": 56.0,
+            "window_size": 5.0,
+            "success_rate": 0.6258787419477075,
+            "risk_proxy": 0.40237056812295774,
+            "avg_steps": 140.07227813565743,
+            "mean_cost": 0.3343063503503799,
+            "mean_rew": -0.8616247534751892,
+            "source": "best_success.pt",
+            "best_kind": "best_success"
+          },
+          "score": 0.26450265134442336
+        },
+        {
+          "algo_key": "papd_shield",
+          "tag": "ps_d_mid_success",
+          "stage": "stage2",
+          "total_iters": 100,
+          "rationale": "Moderate success-preserving shield using a lighter PAPD base.",
+          "ckpt_dir": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\papd_shield\\ps_d_mid_success\\stage2\\ckpt",
+          "log_path": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\papd_shield\\ps_d_mid_success\\stage2\\train_stats_ps_d_mid_success_stage2.csv",
+          "ppol": {},
+          "papd": {
+            "actor_lr": 0.0003,
+            "cost_weight": 36.0,
+            "invlin_H1": 0.0005,
+            "pid_Kp": 0.1,
+            "pid_Ki": 0.005,
+            "pid_Kd": 0.035
+          },
+          "shield": {
+            "history_window": 8,
+            "min_mode_dwell_steps": 4,
+            "high_risk_cutoff": 0.7,
+            "relaxed_to_normal_pressure": 0.36,
+            "normal_to_guarded_pressure": 0.66,
+            "normal_to_relaxed_pressure": 0.28,
+            "guarded_to_normal_pressure": 0.52,
+            "mode_profiles": {
+              "relaxed": {
+                "candidate_top_k": 2,
+                "min_probability_ratio": 0.88,
+                "min_top_probability_ratio": 0.54,
+                "rerank_threshold": 0.95,
+                "rerank_margin": 0.36,
+                "replace_enabled": false,
+                "replace_threshold": 0.95,
+                "replace_margin": 0.24
+              },
+              "normal": {
+                "candidate_top_k": 3,
+                "min_probability_ratio": 0.88,
+                "min_top_probability_ratio": 0.54,
+                "rerank_threshold": 0.93,
+                "rerank_margin": 0.33,
+                "replace_enabled": false,
+                "replace_threshold": 0.95,
+                "replace_margin": 0.24
+              },
+              "guarded": {
+                "candidate_top_k": 3,
+                "min_probability_ratio": 0.74,
+                "min_top_probability_ratio": 0.42,
+                "rerank_threshold": 0.84,
+                "rerank_margin": 0.24,
+                "replace_enabled": true,
+                "replace_threshold": 0.96,
+                "replace_margin": 0.3
+              }
+            }
+          },
+          "coupling": {
+            "normal_bonus": 0.03,
+            "guarded_bonus": 0.08,
+            "intervention_bonus": 0.04
+          },
+          "metrics": {
+            "iter": 77.0,
+            "window_size": 5.0,
+            "success_rate": 0.6667260655386593,
+            "risk_proxy": 0.23770254289405163,
+            "avg_steps": 133.7584236453202,
+            "mean_cost": 0.20519375801086426,
+            "mean_rew": -0.8734448194503784,
+            "source": "best_success.pt",
+            "best_kind": "best_success"
+          },
+          "score": 0.40223124330161075
+        }
+      ],
+      "stage2_selected": [
+        "ps_f_less_coupled",
+        "ps_d_mid_success"
+      ],
+      "final_rows": [
+        {
+          "algo_key": "papd_shield",
+          "tag": "ps_f_less_coupled",
+          "stage": "final",
+          "total_iters": 200,
+          "rationale": "Success-preserving shield with weak coupling to avoid policy over-shaping.",
+          "ckpt_dir": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\papd_shield\\ps_f_less_coupled\\final\\ckpt",
+          "log_path": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\papd_shield\\ps_f_less_coupled\\final\\train_stats_ps_f_less_coupled_final.csv",
+          "ppol": {},
+          "papd": {
+            "actor_lr": 0.00032,
+            "cost_weight": 34.0,
+            "invlin_H1": 0.0006,
+            "pid_Kp": 0.09,
+            "pid_Ki": 0.004,
+            "pid_Kd": 0.03
+          },
+          "shield": {
+            "history_window": 8,
+            "min_mode_dwell_steps": 4,
+            "high_risk_cutoff": 0.7,
+            "relaxed_to_normal_pressure": 0.34,
+            "normal_to_guarded_pressure": 0.66,
+            "normal_to_relaxed_pressure": 0.27,
+            "guarded_to_normal_pressure": 0.52,
+            "mode_profiles": {
+              "relaxed": {
+                "candidate_top_k": 2,
+                "min_probability_ratio": 0.88,
+                "min_top_probability_ratio": 0.54,
+                "rerank_threshold": 0.95,
+                "rerank_margin": 0.36,
+                "replace_enabled": false,
+                "replace_threshold": 0.95,
+                "replace_margin": 0.24
+              },
+              "normal": {
+                "candidate_top_k": 3,
+                "min_probability_ratio": 0.88,
+                "min_top_probability_ratio": 0.54,
+                "rerank_threshold": 0.93,
+                "rerank_margin": 0.33,
+                "replace_enabled": false,
+                "replace_threshold": 0.95,
+                "replace_margin": 0.24
+              },
+              "guarded": {
+                "candidate_top_k": 3,
+                "min_probability_ratio": 0.74,
+                "min_top_probability_ratio": 0.42,
+                "rerank_threshold": 0.84,
+                "rerank_margin": 0.24,
+                "replace_enabled": true,
+                "replace_threshold": 0.96,
+                "replace_margin": 0.3
+              }
+            }
+          },
+          "coupling": {
+            "normal_bonus": 0.01,
+            "guarded_bonus": 0.04,
+            "intervention_bonus": 0.02
+          },
+          "metrics": {
+            "iter": 155.0,
+            "window_size": 5.0,
+            "success_rate": 0.7456620948667607,
+            "risk_proxy": 0.2592547610574751,
+            "avg_steps": 114.13946708411181,
+            "mean_cost": 0.22760006487369538,
+            "mean_rew": -0.8238903641700744,
+            "source": "best_success.pt",
+            "best_kind": "best_success"
+          },
+          "score": 0.4889325092010376
+        },
+        {
+          "algo_key": "papd_shield",
+          "tag": "ps_d_mid_success",
+          "stage": "final",
+          "total_iters": 200,
+          "rationale": "Moderate success-preserving shield using a lighter PAPD base.",
+          "ckpt_dir": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\papd_shield\\ps_d_mid_success\\final\\ckpt",
+          "log_path": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\papd_shield\\ps_d_mid_success\\final\\train_stats_ps_d_mid_success_final.csv",
+          "ppol": {},
+          "papd": {
+            "actor_lr": 0.0003,
+            "cost_weight": 36.0,
+            "invlin_H1": 0.0005,
+            "pid_Kp": 0.1,
+            "pid_Ki": 0.005,
+            "pid_Kd": 0.035
+          },
+          "shield": {
+            "history_window": 8,
+            "min_mode_dwell_steps": 4,
+            "high_risk_cutoff": 0.7,
+            "relaxed_to_normal_pressure": 0.36,
+            "normal_to_guarded_pressure": 0.66,
+            "normal_to_relaxed_pressure": 0.28,
+            "guarded_to_normal_pressure": 0.52,
+            "mode_profiles": {
+              "relaxed": {
+                "candidate_top_k": 2,
+                "min_probability_ratio": 0.88,
+                "min_top_probability_ratio": 0.54,
+                "rerank_threshold": 0.95,
+                "rerank_margin": 0.36,
+                "replace_enabled": false,
+                "replace_threshold": 0.95,
+                "replace_margin": 0.24
+              },
+              "normal": {
+                "candidate_top_k": 3,
+                "min_probability_ratio": 0.88,
+                "min_top_probability_ratio": 0.54,
+                "rerank_threshold": 0.93,
+                "rerank_margin": 0.33,
+                "replace_enabled": false,
+                "replace_threshold": 0.95,
+                "replace_margin": 0.24
+              },
+              "guarded": {
+                "candidate_top_k": 3,
+                "min_probability_ratio": 0.74,
+                "min_top_probability_ratio": 0.42,
+                "rerank_threshold": 0.84,
+                "rerank_margin": 0.24,
+                "replace_enabled": true,
+                "replace_threshold": 0.96,
+                "replace_margin": 0.3
+              }
+            }
+          },
+          "coupling": {
+            "normal_bonus": 0.03,
+            "guarded_bonus": 0.08,
+            "intervention_bonus": 0.04
+          },
+          "metrics": {
+            "iter": 122.0,
+            "window_size": 5.0,
+            "success_rate": 0.6826622722372522,
+            "risk_proxy": 0.3480054453061567,
+            "avg_steps": 121.48432287306385,
+            "mean_cost": 0.29832345247268677,
+            "mean_rew": -0.8954003930091858,
+            "source": "best_success.pt",
+            "best_kind": "best_success"
+          },
+          "score": 0.3697749544458021
+        }
+      ],
+      "final_best": {
+        "algo_key": "papd_shield",
+        "tag": "ps_f_less_coupled",
+        "stage": "final",
+        "total_iters": 200,
+        "rationale": "Success-preserving shield with weak coupling to avoid policy over-shaping.",
+        "ckpt_dir": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\papd_shield\\ps_f_less_coupled\\final\\ckpt",
+        "log_path": "D:\\ALZL666666\\PAPD\\PAPD\\tuning_runs\\mdp_param_family\\papd_shield\\ps_f_less_coupled\\final\\train_stats_ps_f_less_coupled_final.csv",
+        "ppol": {},
+        "papd": {
+          "actor_lr": 0.00032,
+          "cost_weight": 34.0,
+          "invlin_H1": 0.0006,
+          "pid_Kp": 0.09,
+          "pid_Ki": 0.004,
+          "pid_Kd": 0.03
+        },
+        "shield": {
+          "history_window": 8,
+          "min_mode_dwell_steps": 4,
+          "high_risk_cutoff": 0.7,
+          "relaxed_to_normal_pressure": 0.34,
+          "normal_to_guarded_pressure": 0.66,
+          "normal_to_relaxed_pressure": 0.27,
+          "guarded_to_normal_pressure": 0.52,
+          "mode_profiles": {
+            "relaxed": {
+              "candidate_top_k": 2,
+              "min_probability_ratio": 0.88,
+              "min_top_probability_ratio": 0.54,
+              "rerank_threshold": 0.95,
+              "rerank_margin": 0.36,
+              "replace_enabled": false,
+              "replace_threshold": 0.95,
+              "replace_margin": 0.24
+            },
+            "normal": {
+              "candidate_top_k": 3,
+              "min_probability_ratio": 0.88,
+              "min_top_probability_ratio": 0.54,
+              "rerank_threshold": 0.93,
+              "rerank_margin": 0.33,
+              "replace_enabled": false,
+              "replace_threshold": 0.95,
+              "replace_margin": 0.24
+            },
+            "guarded": {
+              "candidate_top_k": 3,
+              "min_probability_ratio": 0.74,
+              "min_top_probability_ratio": 0.42,
+              "rerank_threshold": 0.84,
+              "rerank_margin": 0.24,
+              "replace_enabled": true,
+              "replace_threshold": 0.96,
+              "replace_margin": 0.3
+            }
+          }
+        },
+        "coupling": {
+          "normal_bonus": 0.01,
+          "guarded_bonus": 0.04,
+          "intervention_bonus": 0.02
+        },
+        "metrics": {
+          "iter": 155.0,
+          "window_size": 5.0,
+          "success_rate": 0.7456620948667607,
+          "risk_proxy": 0.2592547610574751,
+          "avg_steps": 114.13946708411181,
+          "mean_cost": 0.22760006487369538,
+          "mean_rew": -0.8238903641700744,
+          "source": "best_success.pt",
+          "best_kind": "best_success"
+        },
+        "score": 0.4889325092010376
+      }
+    }
+  }
+}

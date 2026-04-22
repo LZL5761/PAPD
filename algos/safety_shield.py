@@ -38,38 +38,38 @@ class ShieldModeProfile:
 class SafetyShieldConfig:
     history_window: int = 8
     min_mode_dwell_steps: int = 4
-    high_risk_cutoff: float = 0.60
-    relaxed_to_normal_pressure: float = 0.28
-    normal_to_guarded_pressure: float = 0.60
-    normal_to_relaxed_pressure: float = 0.22
-    guarded_to_normal_pressure: float = 0.48
+    high_risk_cutoff: float = 0.65
+    relaxed_to_normal_pressure: float = 0.32
+    normal_to_guarded_pressure: float = 0.70
+    normal_to_relaxed_pressure: float = 0.26
+    guarded_to_normal_pressure: float = 0.54
     mode_profiles: Dict[str, ShieldModeProfile] = field(
         default_factory=lambda: {
             "relaxed": ShieldModeProfile(
                 candidate_top_k=2,
-                min_probability_ratio=0.82,
-                min_top_probability_ratio=0.48,
-                rerank_threshold=0.90,
-                rerank_margin=0.28,
+                min_probability_ratio=0.88,
+                min_top_probability_ratio=0.56,
+                rerank_threshold=0.94,
+                rerank_margin=0.32,
                 replace_enabled=False,
             ),
             "normal": ShieldModeProfile(
                 candidate_top_k=3,
-                min_probability_ratio=0.80,
-                min_top_probability_ratio=0.45,
-                rerank_threshold=0.88,
-                rerank_margin=0.24,
+                min_probability_ratio=0.86,
+                min_top_probability_ratio=0.54,
+                rerank_threshold=0.91,
+                rerank_margin=0.28,
                 replace_enabled=False,
             ),
             "guarded": ShieldModeProfile(
                 candidate_top_k=3,
-                min_probability_ratio=0.68,
-                min_top_probability_ratio=0.32,
-                rerank_threshold=0.74,
-                rerank_margin=0.14,
+                min_probability_ratio=0.78,
+                min_top_probability_ratio=0.46,
+                rerank_threshold=0.84,
+                rerank_margin=0.24,
                 replace_enabled=True,
-                replace_threshold=0.92,
-                replace_margin=0.20,
+                replace_threshold=0.95,
+                replace_margin=0.30,
             ),
         }
     )
