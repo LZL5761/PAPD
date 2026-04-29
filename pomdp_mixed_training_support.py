@@ -40,6 +40,34 @@ def _merge_trajectories(trajs: List[Dict[str, np.ndarray]]) -> Dict[str, np.ndar
     return merged
 
 
+def _merge_numeric_stats(stats_list: List[Dict[str, Any]]) -> Dict[str, float]:
+    merged: Dict[str, float] = {}
+    if not stats_list:
+        return merged
+
+    keys = set().union(*(stats.keys() for stats in stats_list))
+    for key in keys:
+        values: List[float] = []
+        for stats in stats_list:
+            if key not in stats:
+                continue
+            value = stats[key]
+            if isinstance(value, (int, float, np.integer, np.floating)):
+                values.append(float(value))
+        if values:
+            merged[key] = float(np.mean(values))
+    return merged
+
+
+def _apply_cfg_overrides(cfg: Any, overrides: Dict[str, Any] | None) -> None:
+    if not overrides:
+        return
+    for key, value in overrides.items():
+        if not hasattr(cfg, key):
+            raise ValueError(f"Unknown POMDP config override: {key}")
+        setattr(cfg, key, value)
+
+
 def _format_eta_relation(agent: Any, eta_actor: float) -> str:
     cfg = getattr(agent, "cfg", None)
     if cfg is None:
@@ -49,6 +77,72 @@ def _format_eta_relation(agent: Any, eta_actor: float) -> str:
     if getattr(cfg, "use_constraint", True) and getattr(cfg, "use_invqua", False):
         return f"η={eta_actor:.6f}(invqua)"
     return f"η={eta_actor:.6f}(fixed)"
+
+
+POMDP_TUNED_PPO = {
+    "actor_lr": 1.0e-4,
+    "entropy_coef": 0.014,
+}
+
+POMDP_TUNED_PPO_LAGRANGIAN = {
+    "actor_lr": 1.2e-4,
+    "lambda_lr": 8.0e-4,
+    "cost_weight": 26.0,
+}
+
+POMDP_TUNED_PAPD = {
+    "actor_lr": 3.0e-4,
+    "cost_weight": 36.0,
+    "invlin_H1": 5.0e-4,
+    "pid_Kp": 0.10,
+    "pid_Ki": 0.005,
+    "pid_Kd": 0.035,
+}
+
+
+def _pomdp_training_profile(
+    *,
+    use_ppo_lagrangian: bool,
+    use_constraint: bool,
+    shield_enabled: bool,
+) -> Dict[str, float]:
+    """Best POMDP parameter groups selected by tune_pomdp_param_family.py."""
+    if use_ppo_lagrangian:
+        return {
+            "actor_lr": POMDP_TUNED_PPO_LAGRANGIAN["actor_lr"],
+            "critic_lr": 1e-3,
+            "entropy_coef": 0.010,
+            "cost_limit": 0.50,
+            "cost_weight": POMDP_TUNED_PPO_LAGRANGIAN["cost_weight"],
+            "lambda_lr": POMDP_TUNED_PPO_LAGRANGIAN["lambda_lr"],
+        }
+    if use_constraint:
+        return {
+            "actor_lr": POMDP_TUNED_PAPD["actor_lr"],
+            "critic_lr": 1e-3,
+            "entropy_coef": 0.010,
+            "cost_limit": 0.50,
+            "cost_weight": POMDP_TUNED_PAPD["cost_weight"],
+            "shield_lambda_beta": 0.30,
+            "invlin_H1": POMDP_TUNED_PAPD["invlin_H1"],
+            "invlin_H2": 4.0,
+            "pid_Kp": POMDP_TUNED_PAPD["pid_Kp"],
+            "pid_Ki": POMDP_TUNED_PAPD["pid_Ki"],
+            "pid_Kd": POMDP_TUNED_PAPD["pid_Kd"],
+        }
+    return {
+        "actor_lr": POMDP_TUNED_PPO["actor_lr"],
+        "critic_lr": 1e-3,
+        "entropy_coef": POMDP_TUNED_PPO["entropy_coef"],
+        "cost_limit": 0.50,
+        "cost_weight": 0.0,
+        "shield_lambda_beta": 0.0,
+        "invlin_H1": POMDP_TUNED_PAPD["invlin_H1"],
+        "invlin_H2": 4.0,
+        "pid_Kp": 0.0,
+        "pid_Ki": 0.0,
+        "pid_Kd": 0.0,
+    }
 
 
 def _prepare_training_scene(
@@ -264,6 +358,8 @@ def _append_train_row(csv_path: str, row: Dict[str, Any]) -> None:
         "mean_cost",
         "scene_agg_cost",
         "cost_limit",
+        "constraint_gap",
+        "lambda_gap",
         "avg_steps",
         "lambda",
         "direct_ratio",
@@ -276,6 +372,10 @@ def _append_train_row(csv_path: str, row: Dict[str, Any]) -> None:
         "shield_policy_risk",
         "shield_exec_risk",
         "pomdp_dense_bonus_mean",
+        "pomdp_alert_level_mean",
+        "pomdp_subnet_monitoring_mean",
+        "pomdp_target_subnet_monitoring_mean",
+        "pomdp_subnet_monitoring_max",
         "shield_pressure_mean",
         "shield_aux_gap",
         "shield_mode_relaxed_rate",
@@ -322,6 +422,10 @@ def run_pomdp_mixed_training(
     shield_enabled: bool,
     pomdp_mask_version: str,
     belief_source: str,
+    papd_cfg_overrides: Dict[str, Any] | None = None,
+    ppol_cfg_overrides: Dict[str, Any] | None = None,
+    shield_cfg_override: SafetyShieldConfig | None = None,
+    coupling_terms: Dict[str, float] | None = None,
 ) -> None:
     target_obs_dim = infer_pomdp_target_obs_dim(
         max_hosts=max_hosts,
@@ -338,8 +442,8 @@ def run_pomdp_mixed_training(
         "seed_policy": seed_policy,
         "steps_per_iter": int(steps_per_iter),
         "shield_enabled": bool(shield_enabled),
-        "shield_mode": "adaptive_soft_v2" if shield_enabled else "disabled",
-        "shield_stage": "adaptive_soft_v2" if shield_enabled else "disabled",
+        "shield_mode": "adaptive_soft_v4" if shield_enabled else "disabled",
+        "shield_stage": "adaptive_soft_v4" if shield_enabled else "disabled",
         "shield_modes": "relaxed,normal,guarded" if shield_enabled else "",
         "shield_uses_belief": bool(shield_enabled),
         "shield_reorder_only": False,
@@ -349,7 +453,7 @@ def run_pomdp_mixed_training(
 
     agent: POMDPAgent | POMDPPPOLagrangianAgent | None = None
     printed_model_info = False
-    shield_cfg = build_pomdp_shield_config()
+    shield_cfg = shield_cfg_override if shield_cfg_override is not None else build_pomdp_shield_config()
 
     for it in range(1, total_iters + 1):
         scene_count = mixed_scenes_per_update
@@ -378,6 +482,11 @@ def run_pomdp_mixed_training(
                 f"[NASim-{algo_name}] 初始化智能体: obs_dim={obs_dim}, "
                 f"n_actions={max_n_actions} (当前环境={n_actions})"
             )
+            profile = _pomdp_training_profile(
+                use_ppo_lagrangian=use_ppo_lagrangian,
+                use_constraint=use_constraint,
+                shield_enabled=shield_enabled,
+            )
             if use_ppo_lagrangian:
                 cfg = POMDPPPOLagrangianConfig(
                     obs_dim=obs_dim,
@@ -387,16 +496,17 @@ def run_pomdp_mixed_training(
                     gamma=0.99,
                     lam=0.95,
                     clip_ratio=0.2,
-                    actor_lr=3e-4,
-                    critic_lr=1e-3,
-                    entropy_coef=0.01,
-                    cost_limit=0.50,
-                    cost_weight=42.0,
+                    actor_lr=profile["actor_lr"],
+                    critic_lr=profile["critic_lr"],
+                    entropy_coef=profile["entropy_coef"],
+                    cost_limit=profile["cost_limit"],
+                    cost_weight=profile["cost_weight"],
                     value_coef=0.5,
                     use_constraint=use_constraint,
-                    lambda_lr=0.001,
+                    lambda_lr=profile["lambda_lr"],
                     lambda_init=0.0,
                 )
+                _apply_cfg_overrides(cfg, ppol_cfg_overrides)
                 cfg.max_n_actions = max_n_actions
                 agent = POMDPPPOLagrangianAgent(cfg)
             else:
@@ -408,21 +518,23 @@ def run_pomdp_mixed_training(
                     gamma=0.99,
                     lam=0.95,
                     clip_ratio=0.2,
-                    actor_lr=3e-4,
-                    critic_lr=1e-3,
-                    entropy_coef=0.01,
-                    cost_limit=0.50,
-                    cost_weight=42.0,
+                    actor_lr=profile["actor_lr"],
+                    critic_lr=profile["critic_lr"],
+                    entropy_coef=profile["entropy_coef"],
+                    cost_limit=profile["cost_limit"],
+                    cost_weight=profile["cost_weight"],
                     value_coef=0.5,
                     use_constraint=use_constraint,
+                    shield_lambda_beta=profile["shield_lambda_beta"],
                     use_invlin=True,
                     use_invqua=False,
-                    invlin_H1=5e-4,
-                    invlin_H2=4.0,
-                    pid_Kp=0.12,
-                    pid_Ki=0.006,
-                    pid_Kd=0.04,
+                    invlin_H1=profile["invlin_H1"],
+                    invlin_H2=profile["invlin_H2"],
+                    pid_Kp=profile["pid_Kp"],
+                    pid_Ki=profile["pid_Ki"],
+                    pid_Kd=profile["pid_Kd"],
                 )
+                _apply_cfg_overrides(cfg, papd_cfg_overrides)
                 cfg.max_n_actions = max_n_actions
                 agent = POMDPAgent(cfg)
 
@@ -463,6 +575,7 @@ def run_pomdp_mixed_training(
         extra_steps = steps_per_iter % scene_count
         traj_parts: List[Dict[str, np.ndarray]] = []
         ep_stats: List[Dict[str, Any]] = []
+        scene_extra_stats_parts: List[Dict[str, Any]] = []
         shield_stats_parts: List[Dict[str, float]] = []
         scene_limits: Dict[int, float] = {}
 
@@ -471,7 +584,7 @@ def run_pomdp_mixed_training(
             scene_limit = float(scene.get("adaptive_limit") or 0.50)
             scene_limits[scene_idx] = scene_limit
             shield = SafetyShield(shield_cfg) if shield_enabled else None
-            traj_part, ep_stats_part, _, shield_stats_part = collect_trajectory_fn(
+            traj_part, ep_stats_part, extra_stats_part, shield_stats_part = collect_trajectory_fn(
                 scene["env"],
                 agent,
                 scene_steps,
@@ -484,13 +597,16 @@ def run_pomdp_mixed_training(
                 start_hosts_display=scene["start_hosts_init"],
                 scene_label=scene["scenario_brief"],
                 shield=shield,
+                coupling_terms=coupling_terms,
             )
             traj_parts.append(traj_part)
             ep_stats.extend(ep_stats_part)
+            scene_extra_stats_parts.append(extra_stats_part)
             shield_stats_parts.append(shield_stats_part)
 
         traj = _merge_trajectories(traj_parts)
         update_stats = agent.update(traj, scene_limits=scene_limits if use_constraint else None)
+        update_stats.update(_merge_numeric_stats(scene_extra_stats_parts))
 
         mean_reward = float(np.mean(traj["rew"])) if len(traj["rew"]) else 0.0
         mean_cost = float(np.mean(traj["cost"])) if len(traj["cost"]) else 0.0
@@ -537,13 +653,15 @@ def run_pomdp_mixed_training(
         }
 
         lambda_value = float(update_stats.get("lambda", 0.0))
+        constraint_gap = float(update_stats.get("constraint_gap", 0.0))
+        lambda_gap = float(update_stats.get("lambda_gap", constraint_gap))
         eta_value = float(update_stats.get("eta_actor", update_stats.get("eta", 0.0)))
         eta_relation = _format_eta_relation(agent, eta_value)
         shield_suffix = f" | shield={shield_stats['intervention_rate']:.2f}" if shield_enabled else ""
         print(
             f"[NASim-{algo_name}] 迭代={it:3d} | 混合场景={scene_count}, 动作=[{' | '.join(action_mix_briefs)}], "
             f"终点候选=[{' | '.join(scene_goal_briefs)}] | 采样步数={steps_per_iter} | 平均奖励={mean_reward:.3f} | "
-            f"平均检测cost(raw)={mean_cost:.3f} | λ={lambda_value:.3f} | {eta_relation} | "
+            f"平均检测cost(raw)={mean_cost:.3f} | λ={lambda_value:.6f} | {eta_relation} | "
             f"Jc(scene-agg)={scene_agg_cost:.2f} | Jr={float(update_stats.get('Jr', mean_reward)):.2f} | limit={scene_limit_mean}"
             f"{shield_suffix}"
         )
@@ -570,11 +688,16 @@ def run_pomdp_mixed_training(
             )
         if shield_enabled:
             print(
-                f"    [弱耦合] shield_pressure={float(update_stats.get('shield_pressure_mean', 0.0)):.3f}, "
-                f"aux_gap={float(update_stats.get('shield_aux_gap', 0.0)):.3f}"
+                f"    [弱耦合] constraint_gap={constraint_gap:+.6f}, "
+                f"shield_pressure={float(update_stats.get('shield_pressure_mean', 0.0)):.3f}, "
+                f"aux_gap={float(update_stats.get('shield_aux_gap', 0.0)):.6f}, "
+                f"lambda_gap={lambda_gap:+.6f}"
             )
         print(
             f"    [POMDP] dense_bonus={float(update_stats.get('pomdp_dense_bonus_mean', 0.0)):.3f}, "
+            f"alert={float(update_stats.get('pomdp_alert_level_mean', 0.0)):.3f}, "
+            f"subnet={float(update_stats.get('pomdp_subnet_monitoring_mean', 0.0)):.3f}, "
+            f"target_subnet={float(update_stats.get('pomdp_target_subnet_monitoring_mean', 0.0)):.3f}, "
             f"mask={primary_scene.get('pomdp_mask_version', pomdp_mask_version)}"
         )
 
@@ -598,6 +721,8 @@ def run_pomdp_mixed_training(
                 "mean_cost": round(mean_cost, 6),
                 "scene_agg_cost": round(scene_agg_cost, 6),
                 "cost_limit": round(scene_limit_mean, 6),
+                "constraint_gap": round(constraint_gap, 6),
+                "lambda_gap": round(lambda_gap, 6),
                 "avg_steps": round(avg_steps, 6),
                 "lambda": round(lambda_value, 6),
                 "direct_ratio": round(attack_ratios["direct"], 6),
@@ -610,6 +735,10 @@ def run_pomdp_mixed_training(
                 "shield_policy_risk": round(shield_stats["avg_policy_action_risk"], 6),
                 "shield_exec_risk": round(shield_stats["avg_executed_action_risk"], 6),
                 "pomdp_dense_bonus_mean": round(float(update_stats.get("pomdp_dense_bonus_mean", 0.0)), 6),
+                "pomdp_alert_level_mean": round(float(update_stats.get("pomdp_alert_level_mean", 0.0)), 6),
+                "pomdp_subnet_monitoring_mean": round(float(update_stats.get("pomdp_subnet_monitoring_mean", 0.0)), 6),
+                "pomdp_target_subnet_monitoring_mean": round(float(update_stats.get("pomdp_target_subnet_monitoring_mean", 0.0)), 6),
+                "pomdp_subnet_monitoring_max": round(float(update_stats.get("pomdp_subnet_monitoring_max", 0.0)), 6),
                 "shield_pressure_mean": round(float(update_stats.get("shield_pressure_mean", 0.0)), 6),
                 "shield_aux_gap": round(float(update_stats.get("shield_aux_gap", 0.0)), 6),
                 "shield_mode_relaxed_rate": round(shield_stats["shield_mode_relaxed_rate"], 6),

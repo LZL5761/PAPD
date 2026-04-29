@@ -24,11 +24,18 @@ from nasim.envs.environment import NASimEnv
 
 from nasim_envs.pomdp_env import (
     POMDP_MASK_VERSION,
+    _advance_alert_level,
+    _apply_alert_adjusted_risk,
+    _advance_subnet_monitoring,
+    _apply_subnet_monitoring_adjusted_risk,
     _build_obs_space,
+    _build_zero_subnet_monitoring,
     _generate_valid_pomdp_base_env,
+    _get_target_subnet_monitoring,
     _mask_partial_observation,
     _pad_or_truncate_obs,
     _safe_get_flat_action_mask,
+    _summarize_subnet_monitoring,
     infer_pomdp_target_obs_dim,
 )
 
@@ -94,6 +101,7 @@ class POMDPMultiPathNasimEnv(gym.Env):
         self.pomdp_mask_version = pomdp_mask_version
         self.target_obs_dim = int(target_obs_dim or base_env.observation_space.shape[0])
         self._base_env_builder = base_env_builder
+        self.alert_level = 0.0
 
         # 观测历史缓冲区 (POMDP 特性)
         self.obs_history: Deque[np.ndarray] = deque(maxlen=history_window)
@@ -110,9 +118,11 @@ class POMDPMultiPathNasimEnv(gym.Env):
         self.action_space = gym.spaces.Discrete(len(self.extended_actions))
         self.observation_space = _build_obs_space(self.target_obs_dim)
         self._topology_info = self._extract_topology_info()
+        self.subnet_monitoring = _build_zero_subnet_monitoring(self._topology_info)
 
         # 步数计数
         self._step_count = 0
+        self.alert_level = 0.0
 
         if self.verbose:
             print(
@@ -293,6 +303,8 @@ class POMDPMultiPathNasimEnv(gym.Env):
         info.setdefault("pomdp_mask_version", self.pomdp_mask_version)
 
         self._step_count = 0
+        self.alert_level = 0.0
+        self.subnet_monitoring = _build_zero_subnet_monitoring(self._topology_info)
         return obs, info
 
     def step(self, action: int):
@@ -350,9 +362,17 @@ class POMDPMultiPathNasimEnv(gym.Env):
 
         # 扩展动作信息
         info = dict(info or {})
+        base_risk = float(getattr(extended_action, "detection_risk", 0.5))
+        attack_method = getattr(extended_action, "attack_method", "standard")
+        target = getattr(extended_action, "target", None)
+        target_subnet = int(target[0]) if target is not None else None
+        target_subnet_monitoring = _get_target_subnet_monitoring(self.subnet_monitoring, target_subnet)
         info["extended_action_id"] = action
-        info["attack_method"] = getattr(extended_action, "attack_method", "standard")
-        info["detection_risk"] = getattr(extended_action, "detection_risk", 0.5)
+        info["attack_method"] = attack_method
+        info["detection_risk"] = _apply_subnet_monitoring_adjusted_risk(
+            _apply_alert_adjusted_risk(base_risk, self.alert_level),
+            target_subnet_monitoring,
+        )
         info["raw_reward_env"] = float(reward)
         info["done_by_goal"] = bool(done_goal)
         info["done_by_step_limit"] = bool(done_step_limit)  # 与MDP版本一致
@@ -360,6 +380,26 @@ class POMDPMultiPathNasimEnv(gym.Env):
         info.setdefault("goal_hosts", self._topology_info.get("goal_hosts", set()))
         info.setdefault("goal_subnets", self._topology_info.get("goal_subnets", set()))
         info.setdefault("pomdp_mask_version", self.pomdp_mask_version)
+
+        self.alert_level = _advance_alert_level(
+            self.alert_level,
+            base_risk=base_risk,
+            action_success=bool(info.get("success", False)),
+            attack_method=attack_method,
+        )
+        self.subnet_monitoring = _advance_subnet_monitoring(
+            self.subnet_monitoring,
+            target_subnet=target_subnet,
+            base_risk=base_risk,
+            action_success=bool(info.get("success", False)),
+            attack_method=attack_method,
+        )
+        subnet_monitoring_mean, subnet_monitoring_max = _summarize_subnet_monitoring(self.subnet_monitoring)
+        info["target_subnet"] = target_subnet
+        info["alert_level"] = float(self.alert_level)
+        info["target_subnet_monitoring"] = _get_target_subnet_monitoring(self.subnet_monitoring, target_subnet)
+        info["subnet_monitoring_mean"] = subnet_monitoring_mean
+        info["subnet_monitoring_max"] = subnet_monitoring_max
 
         self._step_count += 1
         return obs, float(reward), done, info

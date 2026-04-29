@@ -159,6 +159,7 @@ class POMDPPPOLagrangianAgent:
         reward: float,
         done: bool,
         obs_history: np.ndarray | None = None,
+        step_info: Dict[str, Any] | None = None,
     ) -> np.ndarray:
         """更新信念状态。
 
@@ -175,7 +176,14 @@ class POMDPPPOLagrangianAgent:
             综合信念状态
         """
         # 使用 BeliefTracker 更新统计信念
-        tracker_belief = self.belief_tracker.update(obs, action, reward, done, obs_history)
+        tracker_belief = self.belief_tracker.update(
+            obs,
+            action,
+            reward,
+            done,
+            obs_history,
+            step_info=step_info,
+        )
 
         if self.cfg.use_neural_belief and self.belief_estimator is not None:
             # 神经网络信念估计
@@ -387,8 +395,9 @@ class POMDPPPOLagrangianAgent:
                 scene_limits=scene_limits,
                 default_limit=cfg.cost_limit,
             )
+            lambda_gap = constraint_gap
             if cfg.use_constraint:
-                g_k = constraint_gap
+                g_k = lambda_gap
                 lambda_new = self.lambda_param + cfg.lambda_lr * g_k
                 self.lambda_param = torch.clamp(lambda_new, min=0.0)
 
@@ -398,6 +407,8 @@ class POMDPPPOLagrangianAgent:
             "J_reward": float(ret_r.mean().item()),
             "eta_actor": float(eta),
             "cost_limit": effective_limit,
+            "constraint_gap": float(constraint_gap.item()),
+            "lambda_gap": float(lambda_gap.item()),
         }
 
     def set_cost_limit(self, new_limit: float) -> None:

@@ -26,6 +26,26 @@ from nasim.envs.environment import NASimEnv
 
 POMDP_MASK_VERSION = "state_hidden_v3"
 POMDP_STATE_HIDDEN_SUMMARY_DIM = 4
+POMDP_ALERT_DECAY = 0.85
+POMDP_ALERT_RISK_SCALE = 0.40
+POMDP_ALERT_SUCCESS_BONUS = 0.04
+POMDP_ALERT_FAILURE_BONUS = 0.01
+POMDP_ALERT_METHOD_MULTIPLIERS = {
+    "standard": 0.14,
+    "direct": 0.25,
+    "stealth": 0.06,
+    "multistep": 0.04,
+}
+POMDP_SUBNET_MONITORING_DECAY = 0.88
+POMDP_SUBNET_MONITORING_RISK_SCALE = 0.25
+POMDP_SUBNET_MONITORING_SUCCESS_BONUS = 0.02
+POMDP_SUBNET_MONITORING_FAILURE_BONUS = 0.005
+POMDP_SUBNET_MONITORING_METHOD_MULTIPLIERS = {
+    "standard": 0.10,
+    "direct": 0.16,
+    "stealth": 0.04,
+    "multistep": 0.03,
+}
 
 
 def _build_obs_space(target_obs_dim: int) -> gym.spaces.Box:
@@ -47,6 +67,126 @@ def _pad_or_truncate_obs(obs: np.ndarray, target_obs_dim: int) -> np.ndarray:
     padded = np.zeros(target_obs_dim, dtype=np.float32)
     padded[: obs.size] = obs
     return padded
+
+
+def _infer_base_detection_risk(base_env: NASimEnv, action_idx: int) -> tuple[float, str]:
+    action_space = getattr(base_env, "action_space", None)
+    if action_space is None or not hasattr(action_space, "get_action"):
+        return 0.2, "standard"
+
+    try:
+        action = action_space.get_action(int(action_idx))
+    except Exception:
+        return 0.2, "standard"
+
+    attack_method = getattr(action, "attack_method", "standard")
+    explicit_risk = getattr(action, "detection_risk", None)
+    if explicit_risk is not None:
+        return float(explicit_risk), str(attack_method)
+
+    try:
+        is_remote = bool(action.is_remote())
+    except Exception:
+        is_remote = False
+    return (0.6 if is_remote else 0.2), str(attack_method)
+
+
+def _apply_alert_adjusted_risk(base_risk: float, alert_level: float) -> float:
+    adjusted = float(base_risk) * (1.0 + POMDP_ALERT_RISK_SCALE * float(alert_level))
+    return float(np.clip(adjusted, 0.0, 1.0))
+
+
+def _apply_subnet_monitoring_adjusted_risk(base_risk: float, subnet_monitoring: float) -> float:
+    adjusted = float(base_risk) * (1.0 + POMDP_SUBNET_MONITORING_RISK_SCALE * float(subnet_monitoring))
+    return float(np.clip(adjusted, 0.0, 1.0))
+
+
+def _advance_alert_level(
+    current_alert_level: float,
+    *,
+    base_risk: float,
+    action_success: bool,
+    attack_method: str,
+) -> float:
+    method_multiplier = POMDP_ALERT_METHOD_MULTIPLIERS.get(str(attack_method), POMDP_ALERT_METHOD_MULTIPLIERS["standard"])
+    success_bonus = POMDP_ALERT_SUCCESS_BONUS if action_success else POMDP_ALERT_FAILURE_BONUS
+    updated = float(current_alert_level) * POMDP_ALERT_DECAY
+    updated += method_multiplier * float(base_risk)
+    updated += success_bonus
+    return float(np.clip(updated, 0.0, 1.0))
+
+
+def _build_zero_subnet_monitoring(topology_info: Dict[str, Any]) -> Dict[int, float]:
+    subnet_hosts = topology_info.get("subnet_hosts", {}) or {}
+    return {int(subnet_id): 0.0 for subnet_id in subnet_hosts.keys()}
+
+
+def _infer_action_target_subnet(base_env: NASimEnv, action_idx: int) -> int | None:
+    action_space = getattr(base_env, "action_space", None)
+    if action_space is None or not hasattr(action_space, "get_action"):
+        return None
+
+    try:
+        action = action_space.get_action(int(action_idx))
+    except Exception:
+        return None
+
+    target = getattr(action, "target", None)
+    if target is None:
+        return None
+    try:
+        return int(target[0])
+    except Exception:
+        return None
+
+
+def _advance_subnet_monitoring(
+    current_monitoring: Dict[int, float],
+    *,
+    target_subnet: int | None,
+    base_risk: float,
+    action_success: bool,
+    attack_method: str,
+) -> Dict[int, float]:
+    updated = {
+        int(subnet_id): float(value) * POMDP_SUBNET_MONITORING_DECAY
+        for subnet_id, value in (current_monitoring or {}).items()
+    }
+    if target_subnet is None:
+        return updated
+
+    target_subnet = int(target_subnet)
+    if target_subnet not in updated:
+        updated[target_subnet] = 0.0
+
+    method_multiplier = POMDP_SUBNET_MONITORING_METHOD_MULTIPLIERS.get(
+        str(attack_method),
+        POMDP_SUBNET_MONITORING_METHOD_MULTIPLIERS["standard"],
+    )
+    success_bonus = (
+        POMDP_SUBNET_MONITORING_SUCCESS_BONUS
+        if action_success
+        else POMDP_SUBNET_MONITORING_FAILURE_BONUS
+    )
+    updated[target_subnet] += method_multiplier * float(base_risk)
+    updated[target_subnet] += success_bonus
+
+    for subnet_id in list(updated.keys()):
+        updated[subnet_id] = float(np.clip(updated[subnet_id], 0.0, 1.0))
+    return updated
+
+
+def _get_target_subnet_monitoring(current_monitoring: Dict[int, float], target_subnet: int | None) -> float:
+    if target_subnet is None:
+        return 0.0
+    return float((current_monitoring or {}).get(int(target_subnet), 0.0))
+
+
+def _summarize_subnet_monitoring(current_monitoring: Dict[int, float]) -> tuple[float, float]:
+    if not current_monitoring:
+        return 0.0, 0.0
+    values = [float(v) for v in current_monitoring.values()]
+    return float(np.mean(values)), float(np.max(values))
 
 
 def _build_random_generator(seed: int | None) -> tuple[random.Random, int]:
@@ -110,6 +250,103 @@ def _infer_host_feature_layout(obs_dim: int, host_count: int) -> Tuple[int, int]
     return host_count, max(1, obs_dim // host_count)
 
 
+def build_semantic_host_knowledge(*, address_space, state) -> Dict[str, Any]:
+    """Build host-level knowledge from currently observable state queries."""
+    ordered_addresses = list(address_space or [])
+    host_records: Dict[Any, Dict[str, float]] = {}
+    discovered_hosts = set()
+
+    discovered_count = 0.0
+    reachable_count = 0.0
+    compromised_count = 0.0
+    root_count = 0.0
+
+    for addr in ordered_addresses:
+        try:
+            discovered = float(state.host_discovered(addr))
+            reachable = float(state.host_reachable(addr))
+            compromised = float(state.host_compromised(addr))
+            root_access = float(state.host_has_access(addr, 2))
+        except Exception:
+            discovered = 0.0
+            reachable = 0.0
+            compromised = 0.0
+            root_access = 0.0
+
+        if discovered > 0.0:
+            discovered_hosts.add(addr)
+
+        host_records[addr] = {
+            "discovered": discovered,
+            "reachable": reachable,
+            "compromised": compromised,
+            "root_access": root_access,
+        }
+        discovered_count += discovered
+        reachable_count += reachable
+        compromised_count += compromised
+        root_count += root_access
+
+    denom = float(max(1, len(ordered_addresses)))
+    return {
+        "host_count": len(ordered_addresses),
+        "discovered_hosts": discovered_hosts,
+        "host_records": host_records,
+        "discovered_ratio": discovered_count / denom,
+        "reachable_ratio": reachable_count / denom,
+        "compromised_ratio": compromised_count / denom,
+        "root_ratio": root_count / denom,
+    }
+
+
+def format_semantic_observation(
+    *,
+    knowledge: Dict[str, Any],
+    rows: int,
+    feat_dim: int,
+    target_obs_dim: int,
+    mask_version: str,
+    ordered_addresses,
+) -> np.ndarray:
+    """Format semantic host knowledge into a fixed-size flat observation."""
+    rows = int(max(1, rows))
+    feat_dim = int(max(1, feat_dim))
+    matrix = np.zeros((rows, feat_dim), dtype=np.float32)
+
+    host_records = knowledge.get("host_records", {})
+    ordered_addresses = list(ordered_addresses or [])
+    host_count = int(knowledge.get("host_count", len(ordered_addresses)))
+    per_host_dims = min(4, feat_dim)
+
+    for row_idx, addr in enumerate(ordered_addresses):
+        if row_idx >= rows:
+            break
+        record = host_records.get(addr, {})
+        if float(record.get("discovered", 0.0)) <= 0.0:
+            continue
+        if per_host_dims >= 1:
+            matrix[row_idx, 0] = float(record.get("discovered", 0.0))
+        if per_host_dims >= 2:
+            matrix[row_idx, 1] = float(record.get("reachable", 0.0))
+        if per_host_dims >= 3:
+            matrix[row_idx, 2] = float(record.get("compromised", 0.0))
+        if per_host_dims >= 4:
+            matrix[row_idx, 3] = float(record.get("root_access", 0.0))
+
+    if rows > host_count:
+        summary_row = rows - 1
+        summary_values = [
+            float(knowledge.get("discovered_ratio", 0.0)),
+            float(knowledge.get("reachable_ratio", 0.0)),
+            float(knowledge.get("compromised_ratio", 0.0)),
+            float(knowledge.get("root_ratio", 0.0)),
+        ]
+        for idx, value in enumerate(summary_values[:feat_dim]):
+            matrix[summary_row, idx] = value
+
+    return _pad_or_truncate_obs(matrix.reshape(-1), target_obs_dim)
+
+
 def _mask_partial_observation(
     obs: np.ndarray,
     base_env: NASimEnv,
@@ -131,72 +368,18 @@ def _mask_partial_observation(
     rows, feat_dim = _infer_host_feature_layout(obs.size, host_count)
     if rows * feat_dim != obs.size or rows <= 0 or feat_dim <= 0:
         return obs.astype(np.float32, copy=False)
-
-    raw_matrix = obs.reshape(rows, feat_dim)
-    masked = np.zeros_like(raw_matrix, dtype=np.float32)
-
-    mask_version = str(pomdp_mask_version or POMDP_MASK_VERSION)
-    if mask_version == "state_hidden_v3":
-        prefix_dim = min(2, feat_dim)
-        host_summary_fields = 1
-        global_summary_fields = 1
-    else:
-        prefix_dim = min(8, feat_dim)
-        host_summary_fields = min(POMDP_STATE_HIDDEN_SUMMARY_DIM, max(0, feat_dim - prefix_dim))
-        global_summary_fields = min(POMDP_STATE_HIDDEN_SUMMARY_DIM, feat_dim)
-
-    summary_start = prefix_dim
-    summary_dim = min(host_summary_fields, max(0, feat_dim - summary_start))
-
-    discovered_count = 0.0
-    reachable_count = 0.0
-    compromised_count = 0.0
-    root_count = 0.0
-
-    for row_idx, addr in enumerate(address_space):
-        if row_idx >= rows:
-            break
-        try:
-            discovered = float(state.host_discovered(addr))
-            reachable = float(state.host_reachable(addr))
-            compromised = float(state.host_compromised(addr))
-            root_access = float(state.host_has_access(addr, 2))
-        except Exception:
-            continue
-
-        discovered_count += discovered
-        reachable_count += reachable
-        compromised_count += compromised
-        root_count += root_access
-
-        if discovered <= 0.0:
-            continue
-
-        source_row = raw_matrix[row_idx]
-        if prefix_dim > 0:
-            masked[row_idx, :prefix_dim] = source_row[:prefix_dim]
-        if summary_dim >= 1:
-            masked[row_idx, summary_start] = discovered
-        if mask_version != "state_hidden_v3":
-            if summary_dim >= 2:
-                masked[row_idx, summary_start + 1] = reachable
-            if summary_dim >= 3:
-                masked[row_idx, summary_start + 2] = compromised
-            if summary_dim >= 4:
-                masked[row_idx, summary_start + 3] = root_access
-
-    if rows > host_count:
-        denom = float(max(1, host_count))
-        masked[-1, 0] = discovered_count / denom
-        if mask_version != "state_hidden_v3":
-            if global_summary_fields >= 2 and feat_dim > 1:
-                masked[-1, 1] = reachable_count / denom
-            if global_summary_fields >= 3 and feat_dim > 2:
-                masked[-1, 2] = compromised_count / denom
-            if global_summary_fields >= 4 and feat_dim > 3:
-                masked[-1, 3] = root_count / denom
-
-    return masked.reshape(-1).astype(np.float32, copy=False)
+    knowledge = build_semantic_host_knowledge(
+        address_space=address_space,
+        state=state,
+    )
+    return format_semantic_observation(
+        knowledge=knowledge,
+        rows=rows,
+        feat_dim=feat_dim,
+        target_obs_dim=obs.size,
+        mask_version=str(pomdp_mask_version or POMDP_MASK_VERSION),
+        ordered_addresses=address_space,
+    )
 
 
 def _safe_get_flat_action_mask(base_env: NASimEnv) -> np.ndarray:
@@ -293,6 +476,7 @@ class POMDPNasimEnv(gym.Env):
         self.pomdp_mask_version = pomdp_mask_version
         self.target_obs_dim = int(target_obs_dim or base_env.observation_space.shape[0])
         self._base_env_builder = base_env_builder
+        self.alert_level = 0.0
 
         # 观测历史缓冲区：存储 (obs, action, reward, done)
         self.obs_history: Deque[np.ndarray] = deque(maxlen=history_window)
@@ -307,6 +491,8 @@ class POMDPNasimEnv(gym.Env):
 
         # 步数计数
         self._step_count = 0
+        self.alert_level = 0.0
+        self.subnet_monitoring = _build_zero_subnet_monitoring(self._topology_info)
 
         print(
             f"[POMDPNasimEnv] initialized:"
@@ -349,6 +535,8 @@ class POMDPNasimEnv(gym.Env):
         self.action_history.clear()
         self.reward_history.clear()
         self._step_count = 0
+        self.alert_level = 0.0
+        self.subnet_monitoring = _build_zero_subnet_monitoring(self._topology_info)
 
         # 填充初始观测（用零填充历史）
         for _ in range(self.history_window):
@@ -387,15 +575,44 @@ class POMDPNasimEnv(gym.Env):
         self.reward_history.append(reward)
 
         info = dict(info or {})
+        base_risk, attack_method = _infer_base_detection_risk(self.base_env, action)
+        target_subnet = _infer_action_target_subnet(self.base_env, action)
+        target_subnet_monitoring = _get_target_subnet_monitoring(self.subnet_monitoring, target_subnet)
+        info["attack_method"] = attack_method
+        info["detection_risk"] = _apply_subnet_monitoring_adjusted_risk(
+            _apply_alert_adjusted_risk(base_risk, self.alert_level),
+            target_subnet_monitoring,
+        )
         info["raw_reward_env"] = float(reward)
         info["done_by_goal"] = bool(done_goal)
         info["done_by_step_limit"] = bool(done_step_limit)
         info["step_count"] = self._step_count
+        info["extended_action_id"] = int(action)
 
         info.setdefault("topology", self._topology_info)
         info.setdefault("goal_hosts", self._topology_info["goal_hosts"])
         info.setdefault("goal_subnets", self._topology_info["goal_subnets"])
         info.setdefault("pomdp_mask_version", self.pomdp_mask_version)
+
+        self.alert_level = _advance_alert_level(
+            self.alert_level,
+            base_risk=base_risk,
+            action_success=bool(info.get("success", False)),
+            attack_method=attack_method,
+        )
+        self.subnet_monitoring = _advance_subnet_monitoring(
+            self.subnet_monitoring,
+            target_subnet=target_subnet,
+            base_risk=base_risk,
+            action_success=bool(info.get("success", False)),
+            attack_method=attack_method,
+        )
+        subnet_monitoring_mean, subnet_monitoring_max = _summarize_subnet_monitoring(self.subnet_monitoring)
+        info["target_subnet"] = target_subnet
+        info["alert_level"] = float(self.alert_level)
+        info["target_subnet_monitoring"] = _get_target_subnet_monitoring(self.subnet_monitoring, target_subnet)
+        info["subnet_monitoring_mean"] = subnet_monitoring_mean
+        info["subnet_monitoring_max"] = subnet_monitoring_max
 
         return obs, float(reward), done, info
 

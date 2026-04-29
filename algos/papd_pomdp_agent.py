@@ -176,6 +176,7 @@ class POMDPAgent:
         reward: float,
         done: bool,
         obs_history: np.ndarray | None = None,
+        step_info: Dict[str, Any] | None = None,
     ) -> np.ndarray:
         """更新信念状态。
 
@@ -194,7 +195,14 @@ class POMDPAgent:
             综合信念状态
         """
         # 使用 BeliefTracker 更新统计信念
-        tracker_belief = self.belief_tracker.update(obs, action, reward, done, obs_history)
+        tracker_belief = self.belief_tracker.update(
+            obs,
+            action,
+            reward,
+            done,
+            obs_history,
+            step_info=step_info,
+        )
 
         if self.cfg.use_neural_belief and self.belief_estimator is not None:
             # 神经网络信念估计
@@ -507,8 +515,9 @@ class POMDPAgent:
                 shield_pressure = torch.where(torch.isfinite(shield_pressure), shield_pressure, torch.zeros_like(shield_pressure))
                 shield_pressure_mean = float(shield_pressure.mean().item())
                 shield_aux_gap = float(cfg.shield_lambda_beta * shield_pressure_mean)
+            lambda_gap = constraint_gap + shield_aux_gap
             if cfg.use_constraint:
-                g_k = constraint_gap + shield_aux_gap
+                g_k = lambda_gap
                 self._lambda_int = torch.clamp(self._lambda_int + g_k, min=0.0)
 
                 g_prev = self._prev_Jc
@@ -528,6 +537,8 @@ class POMDPAgent:
             "J_reward": float(ret_r.mean().item()),
             "eta_actor": float(eta),
             "cost_limit": effective_limit,
+            "constraint_gap": float(constraint_gap.item()),
+            "lambda_gap": float(lambda_gap.item()),
             "shield_pressure_mean": float(shield_pressure_mean),
             "shield_aux_gap": float(shield_aux_gap),
         }

@@ -43,6 +43,10 @@ class SafetyShieldConfig:
     normal_to_guarded_pressure: float = 0.70
     normal_to_relaxed_pressure: float = 0.26
     guarded_to_normal_pressure: float = 0.54
+    relaxed_to_normal_spike: float = 0.55
+    normal_to_guarded_spike: float = 0.80
+    normal_to_relaxed_spike: float = 0.48
+    guarded_to_normal_spike: float = 0.62
     mode_profiles: Dict[str, ShieldModeProfile] = field(
         default_factory=lambda: {
             "relaxed": ShieldModeProfile(
@@ -540,15 +544,15 @@ class SafetyShield:
 
         next_mode = self.mode
         if self.mode == "relaxed":
-            if pressure_mean >= self.cfg.relaxed_to_normal_pressure or pressure_spike >= 0.55:
+            if pressure_mean >= self.cfg.relaxed_to_normal_pressure or pressure_spike >= self.cfg.relaxed_to_normal_spike:
                 next_mode = "normal"
         elif self.mode == "normal":
-            if pressure_mean >= self.cfg.normal_to_guarded_pressure or pressure_spike >= 0.80:
+            if pressure_mean >= self.cfg.normal_to_guarded_pressure or pressure_spike >= self.cfg.normal_to_guarded_spike:
                 next_mode = "guarded"
-            elif pressure_mean <= self.cfg.normal_to_relaxed_pressure and pressure_spike <= 0.48:
+            elif pressure_mean <= self.cfg.normal_to_relaxed_pressure and pressure_spike <= self.cfg.normal_to_relaxed_spike:
                 next_mode = "relaxed"
         elif self.mode == "guarded":
-            if pressure_mean <= self.cfg.guarded_to_normal_pressure and pressure_spike <= 0.62:
+            if pressure_mean <= self.cfg.guarded_to_normal_pressure and pressure_spike <= self.cfg.guarded_to_normal_spike:
                 next_mode = "normal"
 
         if next_mode != self.mode:

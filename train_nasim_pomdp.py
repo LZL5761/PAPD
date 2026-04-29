@@ -62,8 +62,8 @@ def _build_shield_metadata(enabled: bool) -> Dict[str, Any]:
         }
     return {
         "shield_enabled": True,
-        "shield_mode": "adaptive_soft_v2",
-        "shield_stage": "adaptive_soft_v2",
+        "shield_mode": "adaptive_soft_v4",
+        "shield_stage": "adaptive_soft_v4",
         "shield_modes": "relaxed,normal,guarded",
         "shield_uses_belief": True,
         "shield_reorder_only": False,
@@ -225,6 +225,7 @@ def _build_checkpoint(
             "prev_obs": prev_obs_copy,
             "obs_variance_history": list(agent.belief_tracker._obs_variance_history),
             "reward_history": list(agent.belief_tracker._reward_history),
+            "risk_history": list(getattr(agent.belief_tracker, "_risk_history", [])),
             "action_history": list(agent.belief_tracker._action_history),
         }
 
@@ -271,7 +272,7 @@ def _load_checkpoint(ckpt_path: str, agent) -> bool:
         # 鎭㈠淇″康浼拌鍣ㄧ姸鎬?(POMDP 鐗规湁)
         if "belief_estimator_state_dict" in ckpt and agent.belief_estimator is not None:
             agent.belief_estimator.load_state_dict(ckpt["belief_estimator_state_dict"])
-            print(f"  [鍔犺浇] 淇″康浼拌鍣ㄧ姸鎬佸凡鎭㈠")
+            print("  [加载] 信念估计器状态已恢复")
         if "belief_optimizer_state" in ckpt and hasattr(agent, "belief_optimizer"):
             try:
                 agent.belief_optimizer.load_state_dict(ckpt["belief_optimizer_state"])
@@ -288,19 +289,21 @@ def _load_checkpoint(ckpt_path: str, agent) -> bool:
                 agent.belief_tracker._obs_variance_history = list(bt_state["obs_variance_history"])
             if "reward_history" in bt_state:
                 agent.belief_tracker._reward_history = list(bt_state["reward_history"])
+            if "risk_history" in bt_state:
+                agent.belief_tracker._risk_history = list(bt_state["risk_history"])
             if "action_history" in bt_state:
                 agent.belief_tracker._action_history = list(bt_state["action_history"])
-            print(f"  [鍔犺浇] 淇″康杩借釜鍣ㄧ姸鎬佸凡鎭㈠ (step_count={agent.belief_tracker.step_count})")
+            print(f"  [加载] 信念追踪器状态已恢复 (step_count={agent.belief_tracker.step_count})")
 
         algo = ckpt.get("algo", "Unknown")
-        print(f"  [鍔犺浇] Checkpoint 宸插姞杞? {ckpt_path} (绠楁硶: {algo})")
+        print(f"  [加载] Checkpoint 已加载: {ckpt_path} (算法: {algo})")
         return True
 
     except FileNotFoundError:
-        print(f"  [閿欒] Checkpoint 鏂囦欢涓嶅瓨鍦? {ckpt_path}")
+        print(f"  [错误] Checkpoint 文件不存在: {ckpt_path}")
         return False
     except Exception as e:
-        print(f"  [閿欒] 鍔犺浇 Checkpoint 澶辫触: {e}")
+        print(f"  [错误] 加载 Checkpoint 失败: {e}")
         return False
 
 
@@ -329,6 +332,7 @@ def collect_trajectory(
     start_hosts_display: List[Tuple[int, int]] | None = None,
     scene_label: str | None = None,
     shield: SafetyShield | None = None,
+    coupling_terms: Dict[str, float] | None = None,
 ) -> Tuple[Dict[str, np.ndarray], List[Dict[str, Any]], Dict[str, float], Dict[str, float]]:
     """Collect trajectory with belief state."""
     obs_buf: List[np.ndarray] = []
@@ -398,6 +402,10 @@ def collect_trajectory(
     belief_stability_list = []
     belief_volatility_list = []
     dense_bonus_list: List[float] = []
+    alert_level_list: List[float] = []
+    subnet_monitoring_mean_list: List[float] = []
+    target_subnet_monitoring_list: List[float] = []
+    subnet_monitoring_max_list: List[float] = []
     shield_decisions = 0
     shield_reranks = 0
     shield_replaces = 0
@@ -428,7 +436,7 @@ def collect_trajectory(
                 action_mask = env.get_action_mask()
                 if isinstance(action_mask, np.ndarray) and action_mask.ndim == 1:
                     if len(action_mask) != env.action_space.n:
-                        print(f"[WARNING] 鍔ㄤ綔鎺╃爜缁村害涓嶅尮閰? mask={len(action_mask)}, env={env.action_space.n}")
+                        print(f"[WARNING] 动作掩码维度不匹配: mask={len(action_mask)}, env={env.action_space.n}")
                         action_mask = None
             except Exception:
                 action_mask = None
@@ -477,10 +485,19 @@ def collect_trajectory(
                     float(current_belief[1]),
                     float(current_belief[2]),
                 )
-            mode_bonus, intervention_bonus = get_pomdp_weak_coupling_terms(
-                str(shield_decision.get("mode", "normal")),
-                bool(shield_decision["intervened"]),
-            )
+            if coupling_terms is None:
+                mode_bonus, intervention_bonus = get_pomdp_weak_coupling_terms(
+                    str(shield_decision.get("mode", "normal")),
+                    bool(shield_decision["intervened"]),
+                )
+            else:
+                mode = str(shield_decision.get("mode", "normal"))
+                mode_bonus = float(coupling_terms.get(f"{mode}_bonus", coupling_terms.get("normal_bonus", 0.0)))
+                intervention_bonus = (
+                    float(coupling_terms.get("intervention_bonus", 0.0))
+                    if bool(shield_decision["intervened"])
+                    else 0.0
+                )
             shield_pressure = (
                 0.55 * float(shield_decision.get("shield_risk_score", 0.0))
                 + 0.25 * belief_pressure
@@ -537,6 +554,10 @@ def collect_trajectory(
             c = float(info_dict["detection_risk"])
         else:
             c = 0.0
+        alert_level_list.append(float(info_dict.get("alert_level", 0.0)))
+        subnet_monitoring_mean_list.append(float(info_dict.get("subnet_monitoring_mean", 0.0)))
+        target_subnet_monitoring_list.append(float(info_dict.get("target_subnet_monitoring", 0.0)))
+        subnet_monitoring_max_list.append(float(info_dict.get("subnet_monitoring_max", 0.0)))
 
         c = compute_weighted_detect_cost(
             base_detection_risk=c,
@@ -693,7 +714,14 @@ def collect_trajectory(
                 pass
 
         # 鏇存柊淇″康 (鐜板湪鏀寔 obs_history)
-        next_belief = agent.update_belief(next_obs, a, reward, done, obs_history)
+        next_belief = agent.update_belief(
+            next_obs,
+            a,
+            reward,
+            done,
+            obs_history,
+            step_info=info_dict if isinstance(info_dict, dict) else None,
+        )
         if shield is not None:
             shield.record_step(
                 action=int(a),
@@ -822,6 +850,10 @@ def collect_trajectory(
         "mean_belief_stability": np.mean(belief_stability_list) if belief_stability_list else 0.5,
         "mean_belief_volatility": np.mean(belief_volatility_list) if belief_volatility_list else 0.0,
         "pomdp_dense_bonus_mean": np.mean(dense_bonus_list) if dense_bonus_list else 0.0,
+        "pomdp_alert_level_mean": np.mean(alert_level_list) if alert_level_list else 0.0,
+        "pomdp_subnet_monitoring_mean": np.mean(subnet_monitoring_mean_list) if subnet_monitoring_mean_list else 0.0,
+        "pomdp_target_subnet_monitoring_mean": np.mean(target_subnet_monitoring_list) if target_subnet_monitoring_list else 0.0,
+        "pomdp_subnet_monitoring_max": np.mean(subnet_monitoring_max_list) if subnet_monitoring_max_list else 0.0,
         "shield_pressure_mean": np.mean(shield_pressure_buf) if shield_pressure_buf else 0.0,
     }
 
@@ -847,7 +879,7 @@ def train_nasim_pomdp() -> None:
 
     # 鎺у埗鍙颁氦浜?
     try:
-        max_iter_str = input("璇疯緭鍏ヨ杩愯鐨勬渶澶ц凯浠ｆ鏁?榛樿 200): ").strip()
+        max_iter_str = input("请输入要运行的最大迭代次数 (默认 200): ").strip()
     except EOFError:
         max_iter_str = ""
     if max_iter_str:
@@ -911,15 +943,15 @@ def train_nasim_pomdp() -> None:
     # 浣跨敤鏀硅繘鐨?BeliefTracker (鍩轰簬瑙傛祴鍘嗗彶缁熻) 涓嶉渶瑕佺缁忕綉缁?
     # 濡傛灉鎯崇敤绁炵粡缃戠粶淇″康浼拌锛岃缃?use_neural_belief=True
     try:
-        neural_str = input("鏄惁浣跨敤绁炵粡缃戠粶淇″康浼拌? [y/N] (榛樿 N锛屼娇鐢ㄦ敼杩涚殑缁熻淇″康杩借釜): ").strip().lower()
+        neural_str = input("是否使用神经网络信念估计? [y/N] (默认 N，使用改进的统计信念追踪): ").strip().lower()
     except EOFError:
         neural_str = "n"
     use_neural_belief = neural_str == "y"
 
     if use_neural_belief:
-        print("[POMDP] 浣跨敤绁炵粡缃戠粶淇″康浼拌 + 缁熻淇″康杩借釜 (铻嶅悎)")
+        print("[POMDP] 使用神经网络信念估计 + 统计信念追踪 (融合)")
     else:
-        print("[POMDP] 浣跨敤鏀硅繘鐨勭粺璁′俊蹇佃拷韪?(鍩轰簬瑙傛祴鍘嗗彶)")
+        print("[POMDP] 使用改进的统计信念追踪 (基于观测历史)")
 
     # 淇濆瓨鐩綍 - POMDP 涓撶敤锛屾寜绠楁硶鍒嗗紑
     pomdp_dir = "pomdp_ckpt"
@@ -938,7 +970,7 @@ def train_nasim_pomdp() -> None:
     resume_from_ckpt = None
     resume_iter = 0
     try:
-        load_str = input("鏄惁浠?checkpoint 鎭㈠璁粌? [y/N] (榛樿 N): ").strip().lower()
+        load_str = input("是否从 checkpoint 恢复训练? [y/N] (默认 N): ").strip().lower()
     except EOFError:
         load_str = "n"
     if load_str == "y":
@@ -947,11 +979,11 @@ def train_nasim_pomdp() -> None:
         if os.path.exists(ckpt_dir):
             ckpt_files = [f for f in os.listdir(ckpt_dir) if f.endswith('.pt')]
         if ckpt_files:
-            print(f"  鍙敤鐨?checkpoint 鏂囦欢:")
+            print("  可用的 checkpoint 文件:")
             for i, f in enumerate(sorted(ckpt_files)):
                 print(f"    [{i}] {f}")
             try:
-                select_str = input("璇烽€夋嫨瑕佸姞杞界殑 checkpoint 缂栧彿 (鎴栫洿鎺ヨ緭鍏ヨ矾寰?: ").strip()
+                select_str = input("请选择要加载的 checkpoint 编号 (或直接输入路径): ").strip()
                 if select_str.isdigit() and int(select_str) < len(ckpt_files):
                     resume_from_ckpt = os.path.join(ckpt_dir, sorted(ckpt_files)[int(select_str)])
                 elif select_str:
@@ -960,12 +992,12 @@ def train_nasim_pomdp() -> None:
                     else:
                         resume_from_ckpt = os.path.join(ckpt_dir, select_str)
                     if not os.path.exists(resume_from_ckpt):
-                        print(f"  [璀﹀憡] 鏂囦欢涓嶅瓨鍦? {resume_from_ckpt}")
+                        print(f"  [警告] 文件不存在: {resume_from_ckpt}")
                         resume_from_ckpt = None
             except EOFError:
                 pass
         else:
-            print("  [淇℃伅] 娌℃湁鎵惧埌鍙敤鐨?checkpoint 鏂囦欢")
+            print("  [信息] 没有找到可用的 checkpoint 文件")
 
     csv_path: str
     if use_ppo_lagrangian:
@@ -978,7 +1010,7 @@ def train_nasim_pomdp() -> None:
     # 闈炴仮澶嶈缁冩椂锛氭竻鐞嗘棫 CSV锛岀‘淇濇瘡娆¤繍琛岄兘鏄共鍑€鐨?
     # 鍙湁鎭㈠璁粌鏃舵墠杩藉姞鍒板凡鏈夋枃浠?
     if resume_from_ckpt is None and os.path.exists(csv_path):
-        print(f"  [淇℃伅] 娓呯悊鏃?CSV 鏂囦欢: {csv_path}")
+        print(f"  [信息] 清理旧 CSV 文件: {csv_path}")
         os.remove(csv_path)
 
     should_write_csv_header = _should_write_csv_header(csv_path)
@@ -996,7 +1028,7 @@ def train_nasim_pomdp() -> None:
     # MDP鐗堟湰浣跨敤min_hosts~max_hosts闅忔満锛屼絾POMDP鐨刼bs_dim浼氶殢num_hosts鍙樺寲
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    print(f"[POMDP] 浣跨敤璁惧: {device}")
+    print(f"[POMDP] 使用设备: {device}")
     belief_source = "tracker_distill" if use_neural_belief else "tracker_only"
 
     run_pomdp_mixed_training(

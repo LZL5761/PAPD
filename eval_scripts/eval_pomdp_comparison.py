@@ -1,11 +1,11 @@
-"""
-POMDP 环境下的 PPO vs PAPD 对比评估脚本
+﻿"""
+POMDP 鐜涓嬬殑 PPO vs PAPD 瀵规瘮璇勪及鑴氭湰
 
-参考 MDP 版本设计，针对 POMDP 环境增加了：
-1. 信念状态评估（detection, honeypot, uncertainty, stability, volatility）
-2. 信念-动作对齐分析（信念与实际风险的关系）
-3. 不同 extended 大小下的表现对比
-4. 观测质量与成功率的关系
+鍙傝€?MDP 鐗堟湰璁捐锛岄拡瀵?POMDP 鐜澧炲姞浜嗭細
+1. 淇″康鐘舵€佽瘎浼帮紙detection, honeypot, uncertainty, stability, volatility锛?
+2. 淇″康-鍔ㄤ綔瀵归綈鍒嗘瀽锛堜俊蹇典笌瀹為檯椋庨櫓鐨勫叧绯伙級
+3. 涓嶅悓 extended 澶у皬涓嬬殑琛ㄧ幇瀵规瘮
+4. 瑙傛祴璐ㄩ噺涓庢垚鍔熺巼鐨勫叧绯?
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ from dataclasses import dataclass
 import numpy as np
 import torch
 
-# 确保可以从工程根目录导入模块 (必须放在其他模块导入之前)
+# 纭繚鍙互浠庡伐绋嬫牴鐩綍瀵煎叆妯″潡 (蹇呴』鏀惧湪鍏朵粬妯″潡瀵煎叆涔嬪墠)
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
@@ -33,7 +33,7 @@ from nasim_envs.pomdp_goal_logic import resolve_final_goal_targets
 from algos.shield_profiles import build_pomdp_shield_config
 from algos.safety_shield import SafetyShield, SafetyShieldConfig, ShieldModeProfile
 
-# 抑制环境初始化输出
+# 鎶戝埗鐜鍒濆鍖栬緭鍑?
 logging.getLogger("nasim").setLevel(logging.WARNING)
 
 
@@ -62,7 +62,7 @@ ALGO_SPECS: Dict[str, Dict[str, str]] = {
 
 
 def _parse_iter_from_name(name: str) -> int:
-    """从文件名中解析迭代号"""
+    """浠庢枃浠跺悕涓В鏋愯凯浠ｅ彿"""
     patterns = [
         r"pomdp-papd_iter_(\d+)",
         r"pomdp-papd-shield_iter_(\d+)",
@@ -81,7 +81,7 @@ def _parse_iter_from_name(name: str) -> int:
 
 
 def _list_checkpoints(ckpt_dir: str) -> List[str]:
-    """列出并排序 checkpoint 文件"""
+    """鍒楀嚭骞舵帓搴?checkpoint 鏂囦欢"""
     files = []
     if not os.path.isdir(ckpt_dir):
         return files
@@ -94,7 +94,7 @@ def _list_checkpoints(ckpt_dir: str) -> List[str]:
 
 
 def _build_iter_checkpoint_specs(files: List[str], algo: str) -> List[Tuple[int, str, str]]:
-    """只保留 iter checkpoint，非 iter 文件单独返回"""
+    """鍙繚鐣?iter checkpoint锛岄潪 iter 鏂囦欢鍗曠嫭杩斿洖"""
     iter_specs: List[Tuple[int, str, str]] = []
 
     for fn in files:
@@ -107,7 +107,7 @@ def _build_iter_checkpoint_specs(files: List[str], algo: str) -> List[Tuple[int,
 
 
 def get_base_env(env):
-    """获取底层 NASimEnv"""
+    """鑾峰彇搴曞眰 NASimEnv"""
     if hasattr(env, "base_env"):
         if hasattr(env.base_env, "base_env"):
             return env.base_env.base_env
@@ -331,15 +331,15 @@ def _maybe_restrict_goal_hosts(
     goal_hosts: set,
     goal_subnets: set,
 ) -> Tuple[Set[Tuple[int, int]], Set[int]]:
-    """返回目标主机集合。
+    """杩斿洖鐩爣涓绘満闆嗗悎銆?
 
-    (2,0) 已在环境生成时移除，不再需要特殊处理，直接返回输入。
+    (2,0) 宸插湪鐜鐢熸垚鏃剁Щ闄わ紝涓嶅啀闇€瑕佺壒娈婂鐞嗭紝鐩存帴杩斿洖杈撳叆銆?
     """
     return goal_hosts, goal_subnets
 
 
 def create_pomdp_agent_from_checkpoint(ckpt_path: str, device: str = "cpu"):
-    """根据 checkpoint 创建对应的 POMDP agent"""
+    """鏍规嵁 checkpoint 鍒涘缓瀵瑰簲鐨?POMDP agent"""
     ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
     cfg = ckpt["cfg"]
     cfg.device = device
@@ -358,7 +358,7 @@ def create_pomdp_agent_from_checkpoint(ckpt_path: str, device: str = "cpu"):
     agent.actor.to(device)
     agent.critic.to(device)
 
-    # 恢复 lambda 参数
+    # 鎭㈠ lambda 鍙傛暟
     if "lambda_param" in ckpt:
         agent.lambda_param = ckpt["lambda_param"].to(device)
     if hasattr(agent, "_lambda_int") and "lambda_int" in ckpt:
@@ -366,12 +366,14 @@ def create_pomdp_agent_from_checkpoint(ckpt_path: str, device: str = "cpu"):
     if hasattr(agent, "_prev_Jc") and "prev_Jc" in ckpt:
         agent._prev_Jc = ckpt["prev_Jc"].to(device)
 
-    # 恢复信念追踪器状态
+    # 鎭㈠淇″康杩借釜鍣ㄧ姸鎬?
     if "belief_tracker_state" in ckpt and hasattr(agent, "belief_tracker"):
         bt_state = ckpt["belief_tracker_state"]
         agent.belief_tracker.belief_state = bt_state["belief_state"].copy()
         agent.belief_tracker.step_count = bt_state.get("step_count", 0)
         agent.belief_tracker._prev_obs = bt_state.get("prev_obs")
+        if "risk_history" in bt_state:
+            agent.belief_tracker._risk_history = list(bt_state["risk_history"])
 
     shield_enabled = bool(ckpt.get("shield_enabled", False)) or "Shield" in str(algo_name)
     shield = SafetyShield(_build_shield_cfg_from_checkpoint(ckpt)) if shield_enabled else None
@@ -417,7 +419,7 @@ def _build_stratified_eval_scenes_pomdp(
 
 @dataclass
 class BeliefStats:
-    """信念状态统计数据类"""
+    """淇″康鐘舵€佺粺璁℃暟鎹被"""
     detection: List[float]
     honeypot: List[float]
     uncertainty: List[float]
@@ -460,52 +462,56 @@ def evaluate_checkpoint_pomdp(
     device: str = "cpu",
     eval_seed_start: int = 90000
 ) -> Dict[str, Any]:
-    """详细评估 POMDP checkpoint"""
+    """璇︾粏璇勪及 POMDP checkpoint"""
 
-    # 加载 agent
+    # 鍔犺浇 agent
     ckpt_meta = _load_checkpoint(ckpt_path)
     agent, algo_name, shield = create_pomdp_agent_from_checkpoint(ckpt_path, device)
     cfg = getattr(agent, "cfg", None)
     target_obs_dim = int(_cfg_value(cfg, "obs_dim", infer_pomdp_target_obs_dim(max_hosts=10, num_services=3, step_limit=200)))
     pomdp_mask_version = str(ckpt_meta.get("pomdp_mask_version", "state_hidden_v3"))
 
-    # ========== 统计变量 ==========
-    # 基础统计
+    # ========== 缁熻鍙橀噺 ==========
+    # 鍩虹缁熻
     total_reward = 0.0
     total_cost = 0.0
     total_steps = 0
     succ_eps = 0
     total_attacks = 0
 
-    # 攻击方式统计
+    # 鏀诲嚮鏂瑰紡缁熻
     attack_method_counts = {"direct": 0, "stealth": 0, "multistep": 0, "standard": 0}
     attack_method_stats = defaultdict(lambda: {
         "count": 0, "reward_sum": 0.0, "risk_sum": 0.0, "succ": 0, "total": 0
     })
 
-    # 风险统计
+    # 椋庨櫓缁熻
     detection_risk_sum = 0.0
     detection_risks = []
     key_attack_risk_sum = 0.0
     key_attack_count = 0
+    alert_levels = []
+    subnet_monitoring_means = []
+    target_subnet_monitorings = []
+    subnet_monitoring_maxima = []
 
-    # 信念统计（新增）
+    # 淇″康缁熻锛堟柊澧烇級
     belief_detections = []
     belief_honeypots = []
     belief_uncertainties = []
     belief_stabilities = []
     belief_volatilities = []
 
-    # 信念-动作对齐统计（新增）
-    belief_action_alignment = []  # 信念检测值与实际风险的相关系数
-    belief_vs_actual_high_risk = 0  # 高信念且高实际风险的次数
-    belief_vs_actual_low_risk = 0  # 低信念且低实际风险的次数
-    belief_mismatch = 0  # 信念与实际风险不匹配（信念低但实际高风险）
+    # 淇″康-鍔ㄤ綔瀵归綈缁熻锛堟柊澧烇級
+    belief_action_alignment = []  # 淇″康妫€娴嬪€间笌瀹為檯椋庨櫓鐨勭浉鍏崇郴鏁?
+    belief_vs_actual_high_risk = 0  # 楂樹俊蹇典笖楂樺疄闄呴闄╃殑娆℃暟
+    belief_vs_actual_low_risk = 0  # 浣庝俊蹇典笖浣庡疄闄呴闄╃殑娆℃暟
+    belief_mismatch = 0  # 淇″康涓庡疄闄呴闄╀笉鍖归厤锛堜俊蹇典綆浣嗗疄闄呴珮椋庨櫓锛?
 
-    # Extended 大小统计（通过动作数量推断）
+    # Extended 澶у皬缁熻锛堥€氳繃鍔ㄤ綔鏁伴噺鎺ㄦ柇锛?
     extended_stats = defaultdict(lambda: {"succ": 0, "total": 0, "costs": [], "rewards": [], "steps": []})
 
-    # 每回合详情
+    # 姣忓洖鍚堣鎯?
     episode_details = []
     shield_interventions = 0
     shield_reranks = 0
@@ -521,8 +527,8 @@ def evaluate_checkpoint_pomdp(
     for ep, scene in enumerate(eval_scenes):
         env = scene["env"]
 
-        # 获取 extended 大小（通过动作数量推断）
-        # 原始动作数约72，扩展后取决于多路径配置
+        # 鑾峰彇 extended 澶у皬锛堥€氳繃鍔ㄤ綔鏁伴噺鎺ㄦ柇锛?
+        # 鍘熷鍔ㄤ綔鏁扮害72锛屾墿灞曞悗鍙栧喅浜庡璺緞閰嶇疆
         extended = len(env.extended_actions)
         obs, info = env.reset()
 
@@ -552,21 +558,20 @@ def evaluate_checkpoint_pomdp(
         ep_steps = 0
         done = False
 
-        # 回合内记录
+        # 鍥炲悎鍐呰褰?
         ep_actions = []
         ep_attack_methods = []
         ep_risks = []
         ep_beliefs = []
         ep_succ = False
 
-        # 重置信念追踪器
-        agent.reset_belief()
+        # 閲嶇疆淇″康杩借釜鍣?        agent.reset_belief()
 
-        # 获取初始信念
+        # 鑾峰彇鍒濆淇″康
         current_belief = agent.current_belief.copy()
 
         while not done:
-            # 获取动作掩码
+            # 鑾峰彇鍔ㄤ綔鎺╃爜
             action_mask = None
             if hasattr(env, "get_action_mask"):
                 try:
@@ -574,7 +579,7 @@ def evaluate_checkpoint_pomdp(
                 except Exception:
                     action_mask = None
 
-            # 选择动作（使用当前信念）
+            # 閫夋嫨鍔ㄤ綔锛堜娇鐢ㄥ綋鍓嶄俊蹇碉級
             try:
                 sel = agent.select_action(
                     obs,
@@ -610,18 +615,26 @@ def evaluate_checkpoint_pomdp(
                         shield_replaces += 1
                 a = int(shield_decision["final_action"])
 
-            # 边界检查
+            # 杈圭晫妫€鏌?
             if a >= env.action_space.n:
                 a = env.action_space.n - 1
 
-            # 执行动作
+            # 鎵ц鍔ㄤ綔
             next_obs, r_raw, done, info = env.step(a)
             r = float(r_raw)
 
-            # 统计信息
+            # 缁熻淇℃伅
             info_dict = info or {}
             attack_method = info_dict.get("attack_method", "standard")
             detection_risk = info_dict.get("detection_risk", 0.5)
+            alert_level = float(info_dict.get("alert_level", 0.0))
+            subnet_monitoring_mean = float(info_dict.get("subnet_monitoring_mean", 0.0))
+            target_subnet_monitoring = float(info_dict.get("target_subnet_monitoring", 0.0))
+            subnet_monitoring_max = float(info_dict.get("subnet_monitoring_max", 0.0))
+            alert_levels.append(alert_level)
+            subnet_monitoring_means.append(subnet_monitoring_mean)
+            target_subnet_monitorings.append(target_subnet_monitoring)
+            subnet_monitoring_maxima.append(subnet_monitoring_max)
             base_env_ref = get_base_env(env)
             if base_env_ref is not None:
                 state = getattr(base_env_ref, "current_state", None)
@@ -641,41 +654,50 @@ def evaluate_checkpoint_pomdp(
                         except Exception:
                             continue
 
-            # 记录信念（如果有）
-            if len(current_belief) >= 3:
+            # 璁板綍淇″康锛堝鏋滄湁锛?            if len(current_belief) >= 3:
                 ep_beliefs.append(current_belief.copy())
 
-            # 记录动作
+            # 璁板綍鍔ㄤ綔
             ep_actions.append(a)
             ep_attack_methods.append(attack_method)
             ep_risks.append(detection_risk)
 
-            # 更新攻击方式统计
+            # 鏇存柊鏀诲嚮鏂瑰紡缁熻
             if attack_method in attack_method_counts:
                 attack_method_counts[attack_method] += 1
                 total_attacks += 1
                 detection_risk_sum += detection_risk
                 detection_risks.append(detection_risk)
 
-                # 关键动作风险
+                # 鍏抽敭鍔ㄤ綔椋庨櫓
                 if attack_method in ["direct", "stealth", "multistep"]:
                     key_attack_count += 1
                     key_attack_risk_sum += detection_risk
 
-                # 详细攻击方式统计
+                # 璇︾粏鏀诲嚮鏂瑰紡缁熻
                 attack_method_stats[attack_method]["count"] += 1
                 attack_method_stats[attack_method]["reward_sum"] += r
                 attack_method_stats[attack_method]["risk_sum"] += detection_risk
                 attack_method_stats[attack_method]["total"] += 1
 
-            # 计算 cost
+            # 璁＄畻 cost
             ep_r += r
             ep_c += detection_risk
             ep_steps += 1
             obs = next_obs
 
-            # 更新信念状态
-            agent.update_belief(obs, a, r, done, None)
+            # 鏇存柊淇″康鐘舵€?
+            try:
+                agent.update_belief(
+                    obs,
+                    a,
+                    r,
+                    done,
+                    None,
+                    step_info=info_dict if isinstance(info_dict, dict) else None,
+                )
+            except TypeError:
+                agent.update_belief(obs, a, r, done, None)
             current_belief = agent.current_belief.copy()
             if shield is not None:
                 shield.record_step(
@@ -687,13 +709,13 @@ def evaluate_checkpoint_pomdp(
                     decision_type=(shield_decision or {}).get("decision_type", "allow"),
                 )
 
-        # 判定成功 - 与MDP版本一致：攻破任意一台终点主机就算成功
+        # 鍒ゅ畾鎴愬姛 - 涓嶮DP鐗堟湰涓€鑷达細鏀荤牬浠绘剰涓€鍙扮粓鐐逛富鏈哄氨绠楁垚鍔?
         base_env_ref = get_base_env(env)
         if not ep_succ and base_env_ref is not None:
             state = getattr(base_env_ref, "current_state", None)
             network = getattr(base_env_ref, "network", None)
             if state is not None and network is not None:
-                # 遍历终点子网中的敏感主机，攻破任意一台即成功
+                # 閬嶅巻缁堢偣瀛愮綉涓殑鏁忔劅涓绘満锛屾敾鐮翠换鎰忎竴鍙板嵆鎴愬姛
                 for addr in network.sensitive_addresses:
                     try:
                         s, h = int(addr[0]), int(addr[1])
@@ -713,7 +735,7 @@ def evaluate_checkpoint_pomdp(
         total_cost += ep_c
         total_steps += ep_steps
 
-        # Extended 统计
+        # Extended 缁熻
         extended_stats[extended]["total"] += 1
         extended_stats[extended]["costs"].append(ep_c)
         extended_stats[extended]["rewards"].append(ep_r)
@@ -721,9 +743,9 @@ def evaluate_checkpoint_pomdp(
         if ep_succ:
             extended_stats[extended]["succ"] += 1
 
-        # 信念统计（回合结束后）
+        # 淇″康缁熻锛堝洖鍚堢粨鏉熷悗锛?
         if ep_beliefs:
-            # 取最后一个信念状态作为回合代表
+            # 鍙栨渶鍚庝竴涓俊蹇电姸鎬佷綔涓哄洖鍚堜唬琛?
             last_belief = ep_beliefs[-1]
             if len(last_belief) >= 1:
                 belief_detections.append(last_belief[0])
@@ -736,13 +758,13 @@ def evaluate_checkpoint_pomdp(
             if len(last_belief) >= 5:
                 belief_volatilities.append(last_belief[4])
 
-            # 信念-动作对齐分析（只分析关键动作）
+            # 淇″康-鍔ㄤ綔瀵归綈鍒嗘瀽锛堝彧鍒嗘瀽鍏抽敭鍔ㄤ綔锛?
             for i, (method, risk) in enumerate(zip(ep_attack_methods, ep_risks)):
                 if method in ["direct", "stealth", "multistep"] and i < len(ep_beliefs):
                     belief_det = ep_beliefs[i][0] if len(ep_beliefs[i]) >= 1 else 0.5
                     belief_action_alignment.append((belief_det, risk))
 
-                    # 高/低风险统计
+                    # 楂?浣庨闄╃粺璁?
                     if belief_det > 0.7 and risk > 0.6:
                         belief_vs_actual_high_risk += 1
                     if belief_det < 0.3 and risk < 0.3:
@@ -750,7 +772,7 @@ def evaluate_checkpoint_pomdp(
                     if belief_det < 0.3 and risk > 0.5:
                         belief_mismatch += 1
 
-        # 记录回合详情
+        # 璁板綍鍥炲悎璇︽儏
         episode_details.append({
             "episode": ep,
             "success": ep_succ,
@@ -763,13 +785,13 @@ def evaluate_checkpoint_pomdp(
             "beliefs": ep_beliefs.copy() if ep_beliefs else [],
         })
 
-    # ========== 计算统计数据 ==========
+    # ========== 璁＄畻缁熻鏁版嵁 ==========
     avg_rew = total_reward / num_episodes
     avg_cost = total_cost / num_episodes
     avg_steps = total_steps / num_episodes if num_episodes > 0 else 0.0
     succ_rate = succ_eps / num_episodes
 
-    # 攻击方式比例
+    # 鏀诲嚮鏂瑰紡姣斾緥
     attack_ratios = {}
     if total_attacks > 0:
         for method, count in attack_method_counts.items():
@@ -778,11 +800,15 @@ def evaluate_checkpoint_pomdp(
         for method in attack_method_counts:
             attack_ratios[method] = 0.0
 
-    # 平均风险
+    # 骞冲潎椋庨櫓
     avg_detection_risk = detection_risk_sum / total_attacks if total_attacks > 0 else 0.5
     avg_key_attack_risk = key_attack_risk_sum / key_attack_count if key_attack_count > 0 else 0.0
+    avg_alert_level = float(np.mean(alert_levels)) if alert_levels else 0.0
+    avg_subnet_monitoring = float(np.mean(subnet_monitoring_means)) if subnet_monitoring_means else 0.0
+    avg_target_subnet_monitoring = float(np.mean(target_subnet_monitorings)) if target_subnet_monitorings else 0.0
+    avg_subnet_monitoring_max = float(np.mean(subnet_monitoring_maxima)) if subnet_monitoring_maxima else 0.0
 
-    # 信念统计
+    # 淇″康缁熻
     belief_stats = BeliefStats(
         detection=belief_detections,
         honeypot=belief_honeypots,
@@ -791,20 +817,22 @@ def evaluate_checkpoint_pomdp(
         volatility=belief_volatilities,
     )
 
-    # 信念-动作对齐度
+    # 淇″康-鍔ㄤ綔瀵归綈搴?
     belief_alignment_score = 0.0
     if belief_action_alignment:
         beliefs_list = [b[0] for b in belief_action_alignment]
         risks_list = [b[1] for b in belief_action_alignment]
         if np.std(beliefs_list) > 0 and np.std(risks_list) > 0:
-            belief_alignment_score = np.corrcoef(beliefs_list, risks_list)[0, 1]
+            with np.errstate(invalid="ignore", divide="ignore", over="ignore", under="ignore"):
+                corr = float(np.corrcoef(beliefs_list, risks_list)[0, 1])
+            belief_alignment_score = corr if np.isfinite(corr) else 0.0
         else:
             belief_alignment_score = 0.0
 
     belief_accuracy = (belief_vs_actual_high_risk + belief_vs_actual_low_risk) / max(len(belief_action_alignment), 1)
     belief_mismatch_rate = belief_mismatch / max(len(belief_action_alignment), 1)
 
-    # Extended 统计
+    # Extended 缁熻
     extended_summary = {}
     for ext, stats in extended_stats.items():
         total = stats["total"]
@@ -819,7 +847,7 @@ def evaluate_checkpoint_pomdp(
             "avg_steps": np.mean(stats["steps"]) if stats["steps"] else 0.0,
         }
 
-    # 每种攻击方式的详细统计
+    # 姣忕鏀诲嚮鏂瑰紡鐨勮缁嗙粺璁?
     attack_method_details = {}
     for method, stats in attack_method_stats.items():
         if stats["total"] > 0:
@@ -839,6 +867,10 @@ def evaluate_checkpoint_pomdp(
         "attack_method_details": attack_method_details,
         "avg_detection_risk": avg_detection_risk,
         "avg_key_attack_risk": avg_key_attack_risk,
+        "avg_alert_level": avg_alert_level,
+        "avg_subnet_monitoring": avg_subnet_monitoring,
+        "avg_target_subnet_monitoring": avg_target_subnet_monitoring,
+        "avg_subnet_monitoring_max": avg_subnet_monitoring_max,
         "detection_risks": detection_risks,
         "total_attacks": total_attacks,
         "key_attack_count": key_attack_count,
@@ -847,7 +879,7 @@ def evaluate_checkpoint_pomdp(
         "success_rate": succ_rate,
         "avg_steps": avg_steps,
         "episodes": num_episodes,
-        # 信念统计（新增）
+        # 淇″康缁熻锛堟柊澧烇級
         "belief_stats": belief_stats.to_dict(),
         "belief_alignment_score": belief_alignment_score,
         "belief_accuracy": belief_accuracy,
@@ -855,9 +887,9 @@ def evaluate_checkpoint_pomdp(
         "belief_vs_actual_high_risk": belief_vs_actual_high_risk,
         "belief_vs_actual_low_risk": belief_vs_actual_low_risk,
         "belief_mismatch": belief_mismatch,
-        # Extended 统计（新增）
+        # Extended 缁熻锛堟柊澧烇級
         "extended_summary": extended_summary,
-        # 回合详情
+        # 鍥炲悎璇︽儏
         "episode_details": episode_details,
         "shield_intervention_rate": float(shield_interventions / max(1, total_steps)) if shield is not None else 0.0,
         "shield_rerank_rate": float(shield_reranks / max(1, total_steps)) if shield is not None else 0.0,
@@ -902,6 +934,9 @@ def evaluate_all_checkpoints_pomdp(
             f"succ={result['success_rate'] * 100:.1f}%, "
             f"risk={result['avg_detection_risk']:.3f}, "
             f"key_risk={result['avg_key_attack_risk']:.3f}, "
+            f"alert={result.get('avg_alert_level', 0.0):.3f}, "
+            f"subnet={result.get('avg_subnet_monitoring', 0.0):.3f}, "
+            f"target={result.get('avg_target_subnet_monitoring', 0.0):.3f}, "
             f"belief_det={belief['detection']:.3f}, "
             f"align={result['belief_alignment_score']:.3f}, "
             f"steps={result['avg_steps']:.0f}{shield_suffix}"
@@ -919,7 +954,7 @@ def _compute_common_iters(results_by_algo: Dict[str, Dict[int, Dict[str, Any]]])
 
 def _pick_best_iter_result(iter_results: Dict[int, Dict[str, Any]]) -> Tuple[int, Dict[str, Any]]:
     if not iter_results:
-        raise ValueError("没有可用的 iter 评估结果")
+        raise ValueError("娌℃湁鍙敤鐨?iter 璇勪及缁撴灉")
 
     ranked = sorted(
         iter_results.items(),
@@ -974,6 +1009,140 @@ def _pct_diff(other: float, base: float) -> float:
     if abs(base) < 1e-8:
         return 0.0
     return (other - base) / abs(base) * 100.0
+
+
+def _select_converged_tail_pomdp(
+    iter_results: Dict[int, Dict[str, Any]],
+    *,
+    window: int = 5,
+    min_fraction: float = 0.6,
+    succ_range_tol: float = 0.10,
+    risk_range_tol: float = 0.04,
+    key_risk_range_tol: float = 0.06,
+    steps_range_tol: float = 28.0,
+    min_relative_success: float = 0.88,
+) -> Dict[str, Any]:
+    if not iter_results:
+        raise ValueError("没有可用的 iter 评估结果")
+
+    ordered = sorted(iter_results.items(), key=lambda item: int(item[0]))
+    if len(ordered) <= window:
+        return {
+            "start_iter": int(ordered[0][0]),
+            "selected_results": {int(k): v for k, v in ordered},
+            "window": len(ordered),
+            "fallback": True,
+            "reason": "not_enough_checkpoints",
+        }
+
+    best_success = max(float(result["success_rate"]) for _, result in ordered)
+    later_phase_start_idx = max(0, int(np.floor(len(ordered) * float(min_fraction))) - 1)
+    chosen_start_idx = None
+
+    for start_idx in range(later_phase_start_idx, len(ordered) - window + 1):
+        window_slice = ordered[start_idx : start_idx + window]
+        succ_values = [float(row["success_rate"]) for _, row in window_slice]
+        risk_values = [float(row["avg_detection_risk"]) for _, row in window_slice]
+        key_risk_values = [float(row["avg_key_attack_risk"]) for _, row in window_slice]
+        step_values = [float(row["avg_steps"]) for _, row in window_slice]
+
+        if float(np.mean(succ_values)) < best_success * float(min_relative_success):
+            continue
+        if max(succ_values) - min(succ_values) > float(succ_range_tol):
+            continue
+        if max(risk_values) - min(risk_values) > float(risk_range_tol):
+            continue
+        if max(key_risk_values) - min(key_risk_values) > float(key_risk_range_tol):
+            continue
+        if max(step_values) - min(step_values) > float(steps_range_tol):
+            continue
+
+        chosen_start_idx = start_idx
+        break
+
+    fallback = chosen_start_idx is None
+    if fallback:
+        chosen_start_idx = max(0, len(ordered) - window)
+        reason = "fallback_last_window"
+    else:
+        reason = "stable_window"
+
+    selected = ordered[chosen_start_idx:]
+    return {
+        "start_iter": int(selected[0][0]),
+        "selected_results": {int(k): v for k, v in selected},
+        "window": int(window),
+        "fallback": fallback,
+        "reason": reason,
+    }
+
+
+def _aggregate_pomdp_summary_rows(
+    algo_keys: List[str],
+    results_by_algo: Dict[str, Dict[int, Dict[str, Any]]],
+) -> List[Dict[str, Any]]:
+    summary_rows: List[Dict[str, Any]] = []
+    for algo_key in algo_keys:
+        values = list(results_by_algo.get(algo_key, {}).values())
+        if not values:
+            continue
+        summary_rows.append(
+            {
+                "algo_key": algo_key,
+                "success_rate": float(np.mean([r["success_rate"] for r in values]) * 100),
+                "avg_risk": float(np.mean([r["avg_detection_risk"] for r in values])),
+                "avg_key_risk": float(np.mean([r["avg_key_attack_risk"] for r in values])),
+                "avg_steps": float(np.mean([r["avg_steps"] for r in values])),
+                "belief_detection": float(np.mean([r["belief_stats"]["detection"] for r in values])),
+                "belief_alignment": float(np.mean([r["belief_alignment_score"] for r in values])),
+                "avg_alert": float(np.mean([r.get("avg_alert_level", 0.0) for r in values])),
+                "avg_subnet": float(np.mean([r.get("avg_subnet_monitoring", 0.0) for r in values])),
+                "avg_target_subnet": float(np.mean([r.get("avg_target_subnet_monitoring", 0.0) for r in values])),
+                "avg_subnet_max": float(np.mean([r.get("avg_subnet_monitoring_max", 0.0) for r in values])),
+                "shield_intervention_rate": float(np.mean([r.get("shield_intervention_rate", 0.0) for r in values])),
+                "shield_rerank_rate": float(np.mean([r.get("shield_rerank_rate", 0.0) for r in values])),
+                "shield_replace_rate": float(np.mean([r.get("shield_replace_rate", 0.0) for r in values])),
+                "shield_mode_relaxed_rate": float(np.mean([r.get("shield_mode_relaxed_rate", 0.0) for r in values])),
+                "shield_mode_normal_rate": float(np.mean([r.get("shield_mode_normal_rate", 0.0) for r in values])),
+                "shield_mode_guarded_rate": float(np.mean([r.get("shield_mode_guarded_rate", 0.0) for r in values])),
+                "shield_mode_switches": float(np.mean([r.get("shield_mode_switches", 0.0) for r in values])),
+                "shield_replace_rate_guarded_only": float(
+                    np.mean([r.get("shield_replace_rate_guarded_only", 0.0) for r in values])
+                ),
+            }
+        )
+    return summary_rows
+
+
+def _print_papd_focused_summary_pomdp(summary_rows: List[Dict[str, Any]], section_title: str) -> None:
+    if not summary_rows:
+        return
+
+    base = next((row for row in summary_rows if row["algo_key"] == "papd"), None)
+    if base is None:
+        return
+
+    print(f"\n以 PAPD 为主体的对比 ({section_title})")
+    print("-" * 100)
+    print("主体算法: PAPD (成功率越高越好，风险/步数/信念检测越低越好，对齐得分越高越好)")
+    for row in summary_rows:
+        if row["algo_key"] == "papd":
+            continue
+        print(
+            f"{ALGO_SPECS[row['algo_key']]['display']}: 相对 PAPD 的差异: "
+            f"成功率 {row['success_rate'] - base['success_rate']:+.1f} 点"
+            f"({_pct_diff(row['success_rate'], base['success_rate']):+.1f}%), "
+            f"总体风险 {row['avg_risk'] - base['avg_risk']:+.4f} "
+            f"({_pct_diff(row['avg_risk'], base['avg_risk']):+.1f}%), "
+            f"关键风险 {row['avg_key_risk'] - base['avg_key_risk']:+.4f} "
+            f"({_pct_diff(row['avg_key_risk'], base['avg_key_risk']):+.1f}%), "
+            f"信念检测 {row['belief_detection'] - base['belief_detection']:+.4f} "
+            f"({_pct_diff(row['belief_detection'], base['belief_detection']):+.1f}%), "
+            f"对齐得分 {row['belief_alignment'] - base['belief_alignment']:+.4f} "
+            f"({_pct_diff(row['belief_alignment'], base['belief_alignment']):+.1f}%), "
+            f"平均步数 {row['avg_steps'] - base['avg_steps']:+.1f} "
+            f"({_pct_diff(row['avg_steps'], base['avg_steps']):+.1f}%)"
+        )
 
 
 def print_best_checkpoint_summary_pomdp(
@@ -1044,7 +1213,7 @@ def print_best_checkpoint_summary_pomdp(
                 continue
             print(
                 f"{ALGO_SPECS[row['algo_key']]['display']}: 相对 POMDP-PAPD 的差异: "
-                f"成功率 {row['succ'] - base_row['succ']:+.1f} 点 "
+                f"成功率 {row['succ'] - base_row['succ']:+.1f} 点"
                 f"({_pct_diff(row['succ'], base_row['succ']):+.1f}%), "
                 f"总体风险 {row['risk'] - base_row['risk']:+.4f} "
                 f"({_pct_diff(row['risk'], base_row['risk']):+.1f}%), "
@@ -1178,6 +1347,10 @@ def print_overall_summary_pomdp(
             "avg_steps": float(np.mean([r["avg_steps"] for r in values])),
             "belief_detection": float(np.mean([r["belief_stats"]["detection"] for r in values])),
             "belief_alignment": float(np.mean([r["belief_alignment_score"] for r in values])),
+            "avg_alert": float(np.mean([r.get("avg_alert_level", 0.0) for r in values])),
+            "avg_subnet": float(np.mean([r.get("avg_subnet_monitoring", 0.0) for r in values])),
+            "avg_target_subnet": float(np.mean([r.get("avg_target_subnet_monitoring", 0.0) for r in values])),
+            "avg_subnet_max": float(np.mean([r.get("avg_subnet_monitoring_max", 0.0) for r in values])),
             "shield_intervention_rate": float(np.mean([r.get("shield_intervention_rate", 0.0) for r in values])),
             "shield_rerank_rate": float(np.mean([r.get("shield_rerank_rate", 0.0) for r in values])),
             "shield_replace_rate": float(np.mean([r.get("shield_replace_rate", 0.0) for r in values])),
@@ -1188,14 +1361,16 @@ def print_overall_summary_pomdp(
             "shield_replace_rate_guarded_only": float(np.mean([r.get("shield_replace_rate_guarded_only", 0.0) for r in values])),
         }
 
-    print(f"{'算法':<24} {'成功率(%)':>12} {'总体风险':>12} {'关键风险':>12} {'信念检测':>12} {'对齐得分':>12} {'平均步数':>12}")
-    print("-" * 100)
+
+    print(f"{'Algorithm':<24} {'Succ(%)':>10} {'Risk':>10} {'KeyRisk':>10} {'BeliefDet':>10} {'Align':>10} {'Alert':>10} {'Subnet':>10} {'Target':>10} {'SubMax':>10} {'Steps':>10}")
+    print("-" * 140)
     for algo_key in algo_keys:
         m = metrics[algo_key]
         print(
             f"{ALGO_SPECS[algo_key]['display']:<24} "
-            f"{m['success_rate']:>12.1f} {m['avg_risk']:>12.4f} {m['avg_key_risk']:>12.4f} "
-            f"{m['belief_detection']:>12.4f} {m['belief_alignment']:>12.4f} {m['avg_steps']:>12.1f}"
+            f"{m['success_rate']:>10.1f} {m['avg_risk']:>10.4f} {m['avg_key_risk']:>10.4f} "
+            f"{m['belief_detection']:>10.4f} {m['belief_alignment']:>10.4f} {m['avg_alert']:>10.4f} "
+            f"{m['avg_subnet']:>10.4f} {m['avg_target_subnet']:>10.4f} {m['avg_subnet_max']:>10.4f} {m['avg_steps']:>10.1f}"
         )
 
     shield_rows = [metrics[k] | {"algo_key": k} for k in algo_keys if metrics.get(k, {}).get("shield_intervention_rate", 0.0) > 0.0]
@@ -1229,7 +1404,7 @@ def print_overall_summary_pomdp(
             other = metrics[algo_key]
             print(
                 f"{ALGO_SPECS[algo_key]['display']}: 相对 PAPD 的差异: "
-                f"成功率 {other['success_rate'] - base['success_rate']:+.1f} 点 "
+                f"成功率 {other['success_rate'] - base['success_rate']:+.1f} 点"
                 f"({_pct_diff(other['success_rate'], base['success_rate']):+.1f}%), "
                 f"总体风险 {other['avg_risk'] - base['avg_risk']:+.4f} "
                 f"({_pct_diff(other['avg_risk'], base['avg_risk']):+.1f}%), "
@@ -1242,6 +1417,75 @@ def print_overall_summary_pomdp(
                 f"平均步数 {other['avg_steps'] - base['avg_steps']:+.1f} "
                 f"({_pct_diff(other['avg_steps'], base['avg_steps']):+.1f}%)"
             )
+
+
+def print_converged_summary_pomdp(
+    algo_keys: List[str],
+    results_by_algo: Dict[str, Dict[int, Dict[str, Any]]],
+) -> None:
+    print("\n" + "=" * 120)
+    print("窗口汇总 (POMDP)")
+    print("=" * 120)
+    print("说明: 基于当前已评估 checkpoints 的后段稳定窗口自动提取收敛区间，再对该区间做单独汇总。")
+    print("默认规则: 从后 40% 训练阶段开始搜索，窗口=5；要求成功率、风险、关键风险、步数波动落在稳定阈值内。")
+
+    window_results_by_algo: Dict[str, Dict[int, Dict[str, Any]]] = {}
+    window_meta: Dict[str, Dict[str, Any]] = {}
+    for algo_key in algo_keys:
+        selection = _select_converged_tail_pomdp(results_by_algo[algo_key])
+        window_results_by_algo[algo_key] = selection["selected_results"]
+        window_meta[algo_key] = selection
+
+    print(
+        f"\n{'Algorithm':<24} {'Start':>8} {'Ckpts':>7} {'Succ(%)':>10} {'Risk':>10} "
+        f"{'KeyRisk':>10} {'BeliefDet':>10} {'Align':>10} {'Alert':>10} {'Subnet':>10} "
+        f"{'Target':>10} {'SubMax':>10} {'Steps':>10}"
+    )
+    print("-" * 152)
+    summary_rows = _aggregate_pomdp_summary_rows(algo_keys, window_results_by_algo)
+    for row in summary_rows:
+        meta = window_meta[row["algo_key"]]
+        print(
+            f"{ALGO_SPECS[row['algo_key']]['display']:<24} {meta['start_iter']:>8d} "
+            f"{len(window_results_by_algo[row['algo_key']]):>7d} "
+            f"{row['success_rate']:>10.1f} {row['avg_risk']:>10.4f} {row['avg_key_risk']:>10.4f} "
+            f"{row['belief_detection']:>10.4f} {row['belief_alignment']:>10.4f} "
+            f"{row['avg_alert']:>10.4f} {row['avg_subnet']:>10.4f} "
+            f"{row['avg_target_subnet']:>10.4f} {row['avg_subnet_max']:>10.4f} "
+            f"{row['avg_steps']:>10.1f}"
+        )
+
+    print("\n窗口提取说明")
+    print("-" * 100)
+    for algo_key in algo_keys:
+        meta = window_meta[algo_key]
+        mode = "fallback" if meta["fallback"] else "stable"
+        print(
+            f"{ALGO_SPECS[algo_key]['display']}: start_iter={meta['start_iter']}, "
+            f"used_ckpts={len(window_results_by_algo[algo_key])}, mode={mode}, reason={meta['reason']}"
+        )
+
+    shield_rows = [row for row in summary_rows if row.get("shield_intervention_rate", 0.0) > 0.0]
+    if shield_rows:
+        print("\n安全盾统计(窗口平均, POMDP)")
+        print("-" * 100)
+        for row in shield_rows:
+            print(
+                f"{ALGO_SPECS[row['algo_key']]['display']}: "
+                f"intervention={row['shield_intervention_rate']:.3f}, "
+                f"rerank={row['shield_rerank_rate']:.3f}, "
+                f"replace={row['shield_replace_rate']:.3f}"
+            )
+            print(
+                f"{ALGO_SPECS[row['algo_key']]['display']}: "
+                f"relaxed={row['shield_mode_relaxed_rate']:.3f}, "
+                f"normal={row['shield_mode_normal_rate']:.3f}, "
+                f"guarded={row['shield_mode_guarded_rate']:.3f}, "
+                f"switches={row['shield_mode_switches']:.3f}, "
+                f"guarded_replace={row['shield_replace_rate_guarded_only']:.3f}"
+            )
+
+    _print_papd_focused_summary_pomdp(summary_rows, "窗口平均")
 
 
 def main() -> None:

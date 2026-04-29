@@ -6,44 +6,43 @@ from algos.safety_shield import SafetyShieldConfig, ShieldModeProfile
 
 
 def build_pomdp_shield_config() -> SafetyShieldConfig:
-    """Current best-known POMDP shield profile.
+    """POMDP shield profile selected by the parameter-family tuning run.
 
-    Keep this close to the version that already showed:
-    - success drop under control
-    - overall/key risk roughly halved
-    - dynamic mode switching actually active
+    This is the ps_d_mid_success candidate: the tuned PAPD base plus a
+    moderate, success-preserving shield.
     """
     return SafetyShieldConfig(
+        high_risk_cutoff=0.72,
         relaxed_to_normal_pressure=0.36,
-        normal_to_guarded_pressure=0.60,
-        normal_to_relaxed_pressure=0.28,
-        guarded_to_normal_pressure=0.44,
+        normal_to_guarded_pressure=0.68,
+        normal_to_relaxed_pressure=0.29,
+        guarded_to_normal_pressure=0.54,
         mode_profiles={
             "relaxed": ShieldModeProfile(
                 candidate_top_k=2,
-                min_probability_ratio=0.82,
-                min_top_probability_ratio=0.48,
-                rerank_threshold=0.90,
-                rerank_margin=0.28,
+                min_probability_ratio=0.88,
+                min_top_probability_ratio=0.54,
+                rerank_threshold=0.96,
+                rerank_margin=0.38,
                 replace_enabled=False,
             ),
             "normal": ShieldModeProfile(
                 candidate_top_k=3,
-                min_probability_ratio=0.80,
-                min_top_probability_ratio=0.45,
-                rerank_threshold=0.88,
-                rerank_margin=0.24,
+                min_probability_ratio=0.88,
+                min_top_probability_ratio=0.54,
+                rerank_threshold=0.94,
+                rerank_margin=0.35,
                 replace_enabled=False,
             ),
             "guarded": ShieldModeProfile(
                 candidate_top_k=3,
-                min_probability_ratio=0.68,
-                min_top_probability_ratio=0.32,
-                rerank_threshold=0.74,
-                rerank_margin=0.14,
+                min_probability_ratio=0.74,
+                min_top_probability_ratio=0.42,
+                rerank_threshold=0.86,
+                rerank_margin=0.24,
                 replace_enabled=True,
-                replace_threshold=0.92,
-                replace_margin=0.20,
+                replace_threshold=0.97,
+                replace_margin=0.30,
             ),
         },
     )
@@ -98,10 +97,10 @@ def get_pomdp_weak_coupling_terms(mode: str, intervened: bool) -> Tuple[float, f
     """Return (mode_bonus, intervention_bonus) for POMDP weak coupling."""
     mode_bonus = {
         "relaxed": 0.00,
-        "normal": 0.11,
-        "guarded": 0.25,
-    }.get(str(mode), 0.11)
-    intervention_bonus = 0.13 if intervened else 0.0
+        "normal": 0.01,
+        "guarded": 0.03,
+    }.get(str(mode), 0.01)
+    intervention_bonus = 0.015 if intervened else 0.0
     return float(mode_bonus), float(intervention_bonus)
 
 

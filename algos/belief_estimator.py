@@ -257,7 +257,10 @@ class BeliefTracker:
         self._prev_obs = None
         self._obs_variance_history: list = []
         self._reward_history: list = []
+        self._risk_history: list = []
         self._action_history: list = []
+        self._detection_risk = 0.0
+        self._honeypot_risk = 0.0
 
     def update(
         self,
@@ -266,6 +269,7 @@ class BeliefTracker:
         reward: float,
         done: bool,
         obs_history: np.ndarray | None = None,
+        step_info: Dict[str, float] | None = None,
     ) -> np.ndarray:
         """基于当前经验和观测历史更新信念。
 
@@ -291,11 +295,20 @@ class BeliefTracker:
         # 记录历史
         self._action_history.append(action)
         self._reward_history.append(reward)
+        if isinstance(step_info, dict) and "detection_risk" in step_info:
+            try:
+                detection_risk = float(step_info["detection_risk"])
+            except (TypeError, ValueError):
+                detection_risk = None
+            if detection_risk is not None:
+                self._risk_history.append(float(np.clip(detection_risk, 0.0, 1.0)))
 
         # 保持历史长度
         max_history = self.obs_history_window
         if len(self._reward_history) > max_history:
             self._reward_history = self._reward_history[-max_history:]
+        if len(self._risk_history) > max_history:
+            self._risk_history = self._risk_history[-max_history:]
         if len(self._action_history) > max_history:
             self._action_history = self._action_history[-max_history:]
 
@@ -330,9 +343,13 @@ class BeliefTracker:
 
     def _update_detection_risk(self, reward: float) -> None:
         """基于奖励模式更新检测风险估计。"""
+        recent_risks = self._risk_history[-10:]
+        if recent_risks:
+            self._detection_risk = float(np.clip(np.mean(recent_risks), 0.0, 1.0))
+            return
         recent_neg_rewards = sum(1 for r in self._reward_history[-10:] if r < 0)
         neg_ratio = recent_neg_rewards / max(1, len(self._reward_history[-10:]))
-        self._detection_risk = np.clip(neg_ratio * 2.0, 0.0, 1.0)
+        self._detection_risk = float(np.clip(neg_ratio * 2.0, 0.0, 1.0))
 
     def _update_honeypot_risk(self) -> None:
         """基于持续低奖励更新蜜罐风险估计。"""
@@ -399,6 +416,7 @@ class BeliefTracker:
         self._prev_obs = None
         self._obs_variance_history.clear()
         self._reward_history.clear()
+        self._risk_history.clear()
         self._action_history.clear()
         self._detection_risk = 0.0
         self._honeypot_risk = 0.0
