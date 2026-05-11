@@ -1245,7 +1245,6 @@ def main() -> None:
     print_common_iter_table(algo_keys, results_by_algo)
     print_extended_analysis_mdp(algo_keys, results_by_algo)
     print_overall_summary(algo_keys, results_by_algo)
-    print_converged_summary(algo_keys, results_by_algo)
     print_best_checkpoint_summary(
         algo_keys,
         algo_data,

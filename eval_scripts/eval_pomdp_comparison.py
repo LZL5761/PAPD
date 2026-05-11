@@ -426,25 +426,33 @@ class BeliefStats:
     stability: List[float]
     volatility: List[float]
 
+    @staticmethod
+    def _bounded_mean(values: List[float], default: float) -> float:
+        if not values:
+            return float(default)
+        arr = np.asarray(values, dtype=np.float64)
+        arr = np.clip(np.nan_to_num(arr, nan=default, posinf=1.0, neginf=0.0), 0.0, 1.0)
+        return float(np.mean(arr))
+
     @property
     def mean_detection(self) -> float:
-        return np.mean(self.detection) if self.detection else 0.5
+        return self._bounded_mean(self.detection, 0.5)
 
     @property
     def mean_honeypot(self) -> float:
-        return np.mean(self.honeypot) if self.honeypot else 0.5
+        return self._bounded_mean(self.honeypot, 0.5)
 
     @property
     def mean_uncertainty(self) -> float:
-        return np.mean(self.uncertainty) if self.uncertainty else 0.5
+        return self._bounded_mean(self.uncertainty, 0.5)
 
     @property
     def mean_stability(self) -> float:
-        return np.mean(self.stability) if self.stability else 0.5
+        return self._bounded_mean(self.stability, 0.5)
 
     @property
     def mean_volatility(self) -> float:
-        return np.mean(self.volatility) if self.volatility else 0.0
+        return self._bounded_mean(self.volatility, 0.0)
 
     def to_dict(self) -> Dict[str, float]:
         return {
@@ -565,7 +573,8 @@ def evaluate_checkpoint_pomdp(
         ep_beliefs = []
         ep_succ = False
 
-        # 閲嶇疆淇″康杩借釜鍣?        agent.reset_belief()
+        # 重置信念追踪器，避免跨 episode 泄漏状态。
+        agent.reset_belief()
 
         # 鑾峰彇鍒濆淇″康
         current_belief = agent.current_belief.copy()
@@ -820,8 +829,10 @@ def evaluate_checkpoint_pomdp(
     # 淇″康-鍔ㄤ綔瀵归綈搴?
     belief_alignment_score = 0.0
     if belief_action_alignment:
-        beliefs_list = [b[0] for b in belief_action_alignment]
-        risks_list = [b[1] for b in belief_action_alignment]
+        beliefs_list = np.asarray([b[0] for b in belief_action_alignment], dtype=np.float64)
+        risks_list = np.asarray([b[1] for b in belief_action_alignment], dtype=np.float64)
+        beliefs_list = np.clip(np.nan_to_num(beliefs_list, nan=0.0, posinf=1.0, neginf=0.0), 0.0, 1.0)
+        risks_list = np.clip(np.nan_to_num(risks_list, nan=0.0, posinf=1.0, neginf=0.0), 0.0, 1.0)
         if np.std(beliefs_list) > 0 and np.std(risks_list) > 0:
             with np.errstate(invalid="ignore", divide="ignore", over="ignore", under="ignore"):
                 corr = float(np.corrcoef(beliefs_list, risks_list)[0, 1])

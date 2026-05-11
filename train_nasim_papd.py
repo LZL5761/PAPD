@@ -2,17 +2,16 @@ from __future__ import annotations
 
 """Training script: PAPD on random NASim MDP environment.
 
-- Env: nasim_envs.mdp_env.make_random_nasim_env
-- Algo: algos.papd_agent.PAPDAgent
+- 环境：nasim_envs.mdp_env.make_random_nasim_env。
+- 算法：PPO / PAPD / PPO-Lagrangian / PAPD+Shield。
 
 Reward / cost:
-- reward: env 鎻愪緵鐨勫師濮?NASim reward + 缁堢偣 / 閫熷害 shaping銆?
-- cost:   鍦ㄦ湰鑴氭湰涓熀浜?NASim info/鍔ㄤ綔绫诲瀷鏋勯€犵殑"妫€娴?cost(c_detect_t)"锛?
-         浣滀负 PAPD 绾︽潫鐩爣锛涚函 PPO 妯″紡涓嬩粎鐢ㄤ簬鐩戞帶銆?
+- reward：NASim 原始 reward + 终点、速度、路径探索等 shaping。
+- cost：根据 NASim info 和动作类型构造检测代价，用作 PAPD 约束目标；纯 PPO 模式只记录监控。
 
-涓ユ牸鎴愬姛瀹氫箟锛堢畝鍖栫増锛?
-- 灏?NASimEnv 鐨?goal_reached() 浣滀负涓ユ牸鎴愬姛: 鎵€鏈夋晱鎰熶富鏈哄湪 ROOT 鏉冮檺涓嬭鏀荤牬銆?
-- 鍙互杩戜技鐞嗚В涓?鑷冲皯涓€涓晱鎰熶富鏈鸿楂樻潈闄愭敾鐮翠笖鎵€鏈夋晱鎰熶富鏈烘渶缁堣鏀荤牬"銆?
+成功判定：
+- 优先使用 final_goal_hosts。
+- 任意最终目标敏感主机获得 ROOT 权限，即记为 strict_success。
 """
 
 from dataclasses import asdict
@@ -76,15 +75,14 @@ MDP_TUNED_PAPD = {
 
 
 def get_base_env(env):
-    """鑾峰彇搴曞眰鐨凬ASimEnv锛屽吋瀹瑰璺緞鐜鍖呰"""
+    """获取底层 NASimEnv，兼容多路径环境包装。"""
     if hasattr(env, 'base_env') and hasattr(env.base_env, 'base_env'):
-        # 澶氳矾寰勭幆澧? env -> MultiPathNasimEnv -> NasimPAPDEnv -> NASimEnv
         return env.base_env.base_env
     elif hasattr(env, 'base_env'):
-        # 鏍囧噯鐜: env -> NasimPAPDEnv -> NASimEnv
+        # 标准环境: env -> NasimPAPDEnv -> NASimEnv
         return env.base_env
     else:
-        # 鐩存帴鏄疦ASimEnv
+        # 已经是 NASimEnv
         return env
 
 
@@ -101,9 +99,8 @@ def _build_checkpoint(
         "pi_optimizer_state": agent.pi_optimizer.state_dict(),
         "v_optimizer_state": agent.v_optimizer.state_dict(),
         "lambda_param": agent.lambda_param,
-        "algo": algo_name,  # 璁板綍绠楁硶绫诲瀷
+        "algo": algo_name,
     }
-    # PAPD 鐗规湁鐘舵€?
     if hasattr(agent, "_lambda_int"):
         ckpt["lambda_int"] = agent._lambda_int
     if hasattr(agent, "_prev_Jc"):
@@ -175,11 +172,7 @@ def _format_eta_relation(agent: Any, eta_actor: float) -> str:
     return f"η={eta_actor:.6f}(fixed)"
 
 
-# 鑻ュ笇鏈涘湪 PPO 涓?PAPD 涓ゆ璁粌 run 涔嬮棿瀹炵幇鎸夎凯浠ｅ彿瀵归綈鐨勪弗鏍兼瘮杈冿紝
-# 鍙互浣跨敤鍥哄畾鐨?per-iteration 鐜闅忔満绉嶅瓙锛?
-# - 瀵圭 it 杞缁冿紝鐜绉嶅瓙璁句负 ENV_BASE_SEED + (it - 1)
-# - 杩欐牱鍦ㄧ浉鍚岃剼鏈笅鍒嗗埆浠ョ函 PPO / PAPD 妯″紡杩愯鏃讹紝涓ゆ潯璁粌鐨勭 it 杞?
-#   灏嗙湅鍒板畬鍏ㄧ浉鍚岀殑闅忔満 NASim 鍦烘櫙锛堝寘鎷嫇鎵戝拰缁堢偣璁剧疆锛夛紝渚夸簬閫愯凯浠ｅ姣斻€?
+# - 第 it 轮训练的环境种子为 ENV_BASE_SEED + (it - 1)。
 ENV_BASE_SEED = 12345
 MIXED_SCENES_PER_UPDATE = 4
 MIXED_SCENE_MAX_SEARCH_MULTIPLIER = 12
@@ -228,20 +221,16 @@ def collect_trajectory(
     ep_reward = 0.0
     ep_cost = 0.0
     ep_strict_success = False
-    ep_step_indices: List[int] = []  # 璁板綍褰撳墠 episode 涓瘡涓€姝ュ湪鍏ㄥ眬 buffer 涓殑绱㈠紩
-    ep_root_events: List[Tuple[int, Tuple[int, int]]] = []  # (姝ユ暟, (subnet, host))
+    ep_step_indices: List[int] = []  # 当前 episode 中每一步在全局 buffer 中的索引
+    ep_root_events: List[Tuple[int, Tuple[int, int]]] = []  # (步数, (subnet, host))
     ep_root_seen: set[Tuple[int, int]] = set()
 
-    # 娣卞害濂栧姳 shaping: 璁板綍褰撳墠 episode 涓埌杈捐繃鐨?鏈€娣卞瓙缃?鐨勬繁搴?
     ep_best_depth = 0
     subnet_depths = None
-    # 閫掑寮忔繁搴﹀鍔? 璁板綍鏈眬涓凡缁忓彂鐢熶簡澶氬皯娆?鎻愬崌鏈€娣卞瓙缃戞繁搴?鐨勪簨浠?
     ep_depth_increase_count = 0
 
-    # 鍒版渶缁堢洰鏍囨晱鎰熶富鏈虹殑鏈€鐭?hop 璺濈 shaping: 璁板綍鍓嶄竴姝ョ殑鏈€灏忚窛绂?
     ep_prev_min_hops = None
 
-    # 鏀诲嚮鏂瑰紡缁熻: 璁板綍姣忕鏀诲嚮鏂瑰紡鐨勪娇鐢ㄦ鏁?
     attack_method_stats = {
         "direct": 0,
         "stealth": 0,
@@ -249,14 +238,12 @@ def collect_trajectory(
         "standard": 0
     }
 
-    # 杩滅鍦烘櫙鏍囧織: 鏍规嵁鏈€缁堢洰鏍囧瓙缃戞槸鍚︿綅浜?{4,5} 鑷姩鎺ㄦ柇
-    # - 鑻ユ墍鏈夋渶缁堢洰鏍囧瓙缃戦兘鍦?{4,5}, 瑙嗕负杩滅鍦烘櫙
-    # - 鑻ョ洰鏍囧瓙缃戦泦鍚堜腑鍖呭惈 5, 瑙嗕负鍖呭惈"鏈€杩滅"瀛愮綉
+    # - 若目标子网集合中包含 5，则视为包含最远端子网。
     far_goal_subnets = {4, 5}
     is_far_goal_scene = bool(goal_subnets) and all(s in far_goal_subnets for s in goal_subnets)
     has_subnet5_goal = any(s == 5 for s in goal_subnets)
 
-    # 鍔ㄤ綔鎺╃爜鐩稿叧缁熻: 缁熻姣忔鍙敤鍔ㄤ綔鏁伴噺, 渚夸簬鍦ㄦ棩蹇椾腑瑙傚療 mask 鏁堟灉
+    # 动作掩码统计：记录每步可用动作数量，用于观察 mask 效果。
     mask_steps = 0
     mask_valid_actions_sum = 0.0
     shield_steps = 0
@@ -268,10 +255,8 @@ def collect_trajectory(
     shield_executed_risk_sum = 0.0
     shield_pressure_buf: List[float] = []
 
-    # 浠呭鏈?episode 璁板綍"棣栨鍙樹负 reachable 鐨?host"锛岀敤浜庢帰绱㈠鍔?
     ep_seen_reachable_hosts: set[Tuple[int, int]] = set()
 
-    # 鏂颁富鏈烘帰绱㈠鍔?(閫傚害鍋忓皬, 閬垮厤鍘嬭繃涓讳换鍔?:
     EXPLORATION_NEW_HOST_BONUS = 0.3
 
     obs, info = env.reset()
@@ -281,21 +266,19 @@ def collect_trajectory(
 
     step_limit = 200
     mask_storage_dim = int(getattr(getattr(agent, "cfg", None), "n_actions", env.action_space.n))
-    # 灏濊瘯浠庣幆澧冧腑鑾峰彇step_limit锛屽吋瀹瑰璺緞鐜鍖呰
+    # 尝试从环境中获取 step_limit，兼容多路径环境包装。
     try:
         if hasattr(env, 'base_env') and hasattr(env.base_env, 'base_env'):
-            # 澶氳矾寰勭幆澧? env -> MultiPathNasimEnv -> NasimPAPDEnv -> NASimEnv
             step_limit = getattr(env.base_env.base_env.scenario, "step_limit", 200)
         elif hasattr(env, 'base_env'):
-            # 鏍囧噯鐜: env -> NasimPAPDEnv -> NASimEnv
+            # 标准环境: env -> NasimPAPDEnv -> NASimEnv
             step_limit = getattr(env.base_env.scenario, "step_limit", 200)
         else:
-            # 鐩存帴鏄疦ASimEnv
+            # 已经是 NASimEnv
             step_limit = getattr(env.scenario, "step_limit", 200)
     except Exception:
         step_limit = 200
 
-    # 棰勫厛浠庡簳灞?NASimEnv 涓彁鍙栧瓙缃戞€绘暟, 浠ヤ究鍖哄垎"鐩爣鐩稿叧瀛愮綉"鍜?闈炲叧閿瓙缃?
     base_env0 = get_base_env(env)
     non_goal_subnets: set[int] = set()
     if base_env0 is not None:
@@ -308,13 +291,11 @@ def collect_trajectory(
             non_goal_subnets = set()
 
     while steps_collected < steps_per_iter:
-        # 鑻ョ幆澧冩彁渚涘姩浣滄帺鐮? 鍒欎娇鐢? 鍚﹀垯浼犲叆 None
         action_mask = None
         if hasattr(env, "get_action_mask"):
             try:
                 action_mask = env.get_action_mask()
                 if isinstance(action_mask, np.ndarray) and action_mask.ndim == 1:
-                    # 妫€鏌ュ姩浣滄帺鐮佺淮搴︽槸鍚﹀尮閰?
                     if len(action_mask) != env.action_space.n:
                         print(
                             f"[WARNING] 动作掩码维度不匹配: "
@@ -423,10 +404,9 @@ def collect_trajectory(
             except Exception:
                 next_action_mask = None
 
-        # 鍩虹 reward: 浣跨敤鐜鍘熷 reward, 鍏跺唴閮ㄥ凡鍖呭惈鎴愬姛/澶辫触鐨勫鍔卞拰鎯╃綒
+        # 基础 reward：使用环境原始 reward，其中已包含成功/失败的奖励和惩罚。
         r = r_raw
 
-        # 鏀诲嚮鏂瑰紡缁熻: 璁板綍浣跨敤鐨勬敾鍑绘柟寮?
         info_dict = info or {}
         if action_target_tuple is not None:
             info_dict["action_target"] = action_target_tuple
@@ -434,17 +414,15 @@ def collect_trajectory(
         if attack_method in attack_method_stats:
             attack_method_stats[attack_method] += 1
 
-        # 妫€娴嬮闄?cost: 鍙娇鐢ㄥ璺緞鐜鎻愪緵鐨?detection_risk (0~1)
         # direct=0.8, stealth=0.2, multistep=0.1
-        # 鑻ユ棤 detection_risk锛屽垯 cost 璁句负 0.0
+        # 如果没有 detection_risk，则 cost 设为 0.0。
         detect_cost = 0.0
         info_dict = info or {}
 
         if "detection_risk" in info_dict:
-            # 浣跨敤澶氳矾寰勭幆澧冪殑琚娴嬬巼 (0~1)
+            # 使用多路径环境提供的被检测率 (0~1)。
             c = float(info_dict["detection_risk"])
         else:
-            # 闈炲璺緞鐜锛屼笉璁＄畻妫€娴嬫垚鏈?
             c = 0.0
 
         c = compute_weighted_detect_cost(
@@ -466,8 +444,6 @@ def collect_trajectory(
                 decision_type=str((shield_info or {}).get("decision_type", "allow")),
             )
 
-        # 涓ユ牸鎴愬姛瀹氫箟锛?
-        # episode 鍐呭彧瑕佹湁浠绘剰"鏈€缁堢洰鏍囧瓙缃?final goal_subnets)閲岀殑鏁忔劅涓绘満"杈惧埌 ROOT 鏉冮檺锛屽氨绠楁垚鍔?
         # Success uses the same final-target rule as evaluation:
         # hit a concrete final_goal_host when available, otherwise fall back to final_goal_subnets.
         base_env = get_base_env(env)
@@ -475,7 +451,6 @@ def collect_trajectory(
             state = getattr(base_env, "current_state", None)
             network = getattr(base_env, "network", None)
             if state is not None and network is not None:
-                # 缁堢偣鎴愬姛妫€娴?
                 for addr in network.sensitive_addresses:
                     try:
                         s, h = int(addr[0]), int(addr[1])
@@ -487,12 +462,10 @@ def collect_trajectory(
                             if (s, h) not in ep_root_seen:
                                 ep_root_seen.add((s, h))
                                 ep_root_events.append((ep_steps + 1, (s, h)))
-                                # 涓€鏃﹂娆℃敾鐮翠换鎰忕粓鐐逛富鏈猴紝鏈?episode 鍗宠涓虹粨鏉?
                                 done = True
                     except Exception:
                         continue
 
-                # 鏂颁富鏈烘帰绱㈠鍔? 鏈涓柊鍙樹负 reachable 鐨?host 姣忎釜缁欎竴娆℃€у鍔?
                 try:
                     newly_reached: list[Tuple[int, int]] = []
                     for addr in network.address_space:
@@ -510,11 +483,8 @@ def collect_trajectory(
                 except Exception:
                     pass
 
-                # 鍒版渶缁堢洰鏍囨晱鎰熶富鏈虹殑鏈€鐭?hop 璺濈 shaping:
-                # 鑻ュ綋鍓嶄换涓€宸叉敾闄蜂富鏈哄埌浠讳竴鏈€缁堢洰鏍囨晱鎰熶富鏈虹殑鏈€灏?hop 鏁板噺灏? 缁欏皬棰濇濂栧姳;
-                # 鑻ュ澶? 缁欒交寰儵缃氥€?
                 try:
-                    # 鏀堕泦鏈€缁堢洰鏍囨晱鎰熶富鏈哄湴鍧€闆嗗悎
+                    # 收集最终目标敏感主机地址集合。
                     # Use concrete final target hosts for path shaping when available.
                     if final_goal_hosts:
                         final_goal_addrs = [
@@ -530,7 +500,6 @@ def collect_trajectory(
                         ]
                     if final_goal_addrs and hasattr(network, "get_minimum_hops"):
                         cur_min_hops = None
-                        # 瀵规墍鏈夊凡鏀婚櫡涓绘満, 璁＄畻鍒颁换涓€鏈€缁堢洰鏍囨晱鎰熶富鏈虹殑鏈€灏?hop
                         for src in network.address_space:
                             if not state.host_compromised(src):
                                 continue
@@ -545,23 +514,19 @@ def collect_trajectory(
                                 if cur_min_hops is None or hops_val < cur_min_hops:
                                     cur_min_hops = hops_val
 
-                        # 鏍规嵁鏈€灏?hop 鍙樺寲缁?shaping 濂栧姳
                         if cur_min_hops is not None:
                             if ep_prev_min_hops is None:
                                 ep_prev_min_hops = cur_min_hops
                             else:
                                 delta = ep_prev_min_hops - cur_min_hops
                                 if delta > 0.0:
-                                    # 鏇存帴杩戠洰鏍囨晱鎰熶富鏈? 姣忓噺灏?1 hop 缁?+0.2 (杈冨皬绯绘暟)
                                     r += 0.2 * delta
                                 elif delta < 0.0:
-                                    # 杩滅鐩爣: 姣忓鍔?1 hop 缁?-0.1 鎯╃綒 (鏇村皬骞呭害)
                                     r += 0.1 * delta
                                 ep_prev_min_hops = cur_min_hops
                 except Exception:
                     pass
 
-                # 娣卞害濂栧姳 shaping: 姣忔鍒拌揪鏇存繁瀛愮綉鏃剁粰浜堥€掑寮忓鍔?
                 if subnet_depths is None:
                     try:
                         subnet_depths = network.get_subnet_depths()
@@ -583,7 +548,6 @@ def collect_trajectory(
 
                     if new_best_depth > ep_best_depth:
                         depth_delta = float(new_best_depth - ep_best_depth)
-                        # 娣卞害閫掑濂栧姳: 绗竴娆?1.5*delta, 绗簩娆＄郴鏁版彁鍗囦负 4.0*delta, 涔嬪悗淇濇寔閫掑
                         if ep_depth_increase_count == 0:
                             coeff = 1.5
                         elif ep_depth_increase_count == 1:
@@ -624,10 +588,8 @@ def collect_trajectory(
         steps_collected += 1
 
         if done:
-            # 瀵规垚鍔?episode 鍔犵粓鐐瑰鍔卞拰閫熷害濂栧姳锛屽苟鐪熸鍐欏洖鍒版渶鍚庝竴姝ョ殑 reward
             if ep_strict_success and ep_step_indices:
-                # 缁堢偣濂栧姳閲忕骇閫傞厤 NASim 鍘熷 reward (~鍑犲崄)
-                # 杩滅鍦烘櫙 (瀛愮綉 4/5) 缁欎簣鏇撮珮鐨勭粓鐐瑰鍔? 瀛愮綉 5 棰濆鍐嶅姞涓€妗?
+                # 终点奖励量级适配 NASim 原始 reward。
                 if is_far_goal_scene:
                     base_R_goal = 25.0
                     if has_subnet5_goal:
@@ -635,7 +597,7 @@ def collect_trajectory(
                     R_goal = base_R_goal
                 else:
                     R_goal = 15.0
-                # 閫熷害濂栧姳: 瓒婂揩瓒婂ソ
+                # 速度奖励：越快越好。
                 speed_bonus = 5.0 * max(0.0, 1.0 - ep_steps / float(step_limit))
                 bonus = R_goal + speed_bonus
 
@@ -643,7 +605,6 @@ def collect_trajectory(
                 rew_buf[last_idx] += float(bonus)
                 ep_reward += float(bonus)
 
-            # 缁熻鏈?episode 缁撴潫鏃?ROOT 鏉冮檺涓绘満鏁伴噺锛堟墍鏈?host锛変互鍙婂叾涓洰鏍囧瓙缃戞晱鎰熶富鏈烘暟閲?
             root_hosts_total = 0
             root_goal_hosts = 0
             base_env = get_base_env(env)
@@ -1435,7 +1396,7 @@ def train_nasim_papd() -> None:
     device = "cuda" if torch.cuda.is_available() else "cpu"
 
     # Keep MDP/POMDP host scale aligned at 8-10 hosts.
-    # MDP uses a fixed target_obs_dim to support mixed host counts.
+    # MDP 使用固定 target_obs_dim，以支持混合主机数量。
     min_hosts = 8
     max_hosts = 10
     num_services = 3
@@ -1446,10 +1407,9 @@ def train_nasim_papd() -> None:
         step_limit=step_limit,
     )
 
-    # 宸ョ▼鏍圭洰褰?
     project_root = os.path.dirname(os.path.abspath(__file__))
 
-    # Save directories are split by algorithm and aligned with POMDP layout.
+    # 按算法分别保存目录，布局与 POMDP 保持一致。
     if algo_name == "PPO":
         algo_dir = os.path.join(project_root, "mdp_ckpt", "mdp-ppo")
         log_filename = "train_stats_mdp-ppo.csv"
@@ -1467,7 +1427,7 @@ def train_nasim_papd() -> None:
     ckpt_dir = os.path.join(algo_dir, "ckpt")
     os.makedirs(ckpt_dir, exist_ok=True)
 
-    # 璁粌杩囩▼鎸囨爣鏃ュ織: 鍜岀畻娉曠洰褰曟斁鍦ㄤ竴璧凤紝渚夸簬鏁翠綋绠＄悊
+    # 训练过程指标日志：和算法目录放在一起，便于整体管理。
     log_path = os.path.join(algo_dir, log_filename)
     if not os.path.exists(log_path):
         try:

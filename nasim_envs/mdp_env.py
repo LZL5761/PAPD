@@ -170,7 +170,27 @@ class NasimPAPDEnv(gym.Env):
         try:
             mask = base_env.get_action_mask().astype(bool)
         except Exception:
-            mask = np.ones(self.action_space.n, dtype=bool)
+            # 某些 NASim 版本的 get_action_mask 会访问不存在的
+            # network.host_discovered。这里按 POMDP 的 safe mask 逻辑，
+            # 从 current_state.host_discovered(target) 重建动作掩码。
+            action_space = getattr(base_env, "action_space", None)
+            state = getattr(base_env, "current_state", None)
+            n_actions = int(getattr(self.action_space, "n", 0))
+            if action_space is None or state is None or not hasattr(action_space, "get_action"):
+                mask = np.ones(n_actions, dtype=bool)
+            else:
+                mask = np.zeros(n_actions, dtype=bool)
+                for a_idx in range(n_actions):
+                    try:
+                        action = action_space.get_action(a_idx)
+                        target = getattr(action, "target", None)
+                        if target is None:
+                            mask[a_idx] = True
+                            continue
+                        if bool(state.host_discovered(target)):
+                            mask[a_idx] = True
+                    except Exception:
+                        mask[a_idx] = True
 
         state = getattr(base_env, "current_state", None)
         if state is None:

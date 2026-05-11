@@ -58,6 +58,16 @@ class _FakeAgent:
         self.current_belief = [0.2, 0.1, 0.3, 0.4, 0.0]
 
 
+class _CountingResetAgent(_FakeAgent):
+    def __init__(self) -> None:
+        super().__init__()
+        self.reset_calls = 0
+
+    def reset_belief(self) -> None:
+        self.reset_calls += 1
+        super().reset_belief()
+
+
 class _RiskEnv(_FakeEnv):
     def __init__(self, risk: float) -> None:
         super().__init__()
@@ -112,6 +122,36 @@ def test_evaluate_checkpoint_pomdp_returns_hidden_monitoring_stats(monkeypatch):
     assert result["avg_subnet_monitoring"] == 0.07
     assert result["avg_target_subnet_monitoring"] == 0.19
     assert result["avg_subnet_monitoring_max"] == 0.21
+
+
+def test_evaluate_checkpoint_pomdp_resets_belief_once_per_episode(monkeypatch):
+    agent = _CountingResetAgent()
+    monkeypatch.setattr(mod, "_load_checkpoint", lambda path: {"pomdp_mask_version": "state_hidden_v3"})
+    monkeypatch.setattr(
+        mod,
+        "create_pomdp_agent_from_checkpoint",
+        lambda path, device: (agent, "ppo", None),
+    )
+    monkeypatch.setattr(
+        mod,
+        "_build_stratified_eval_scenes_pomdp",
+        lambda **kwargs: [
+            {
+                "env": _FakeEnv(),
+                "final_goal_hosts": {(4, 1)},
+                "final_goal_subnets": {4},
+            },
+            {
+                "env": _FakeEnv(),
+                "final_goal_hosts": {(4, 1)},
+                "final_goal_subnets": {4},
+            },
+        ],
+    )
+
+    mod.evaluate_checkpoint_pomdp("fake.pt", num_episodes=2, device="cpu", eval_seed_start=1)
+
+    assert agent.reset_calls == 2
 
 
 def test_evaluate_all_checkpoints_pomdp_prints_hidden_monitoring_stats(monkeypatch, capsys):
