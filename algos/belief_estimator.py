@@ -335,11 +335,34 @@ class BeliefTracker:
         self.belief_state[4] = reward_volatility
 
         # 剩余维度用小的衰减
-        for i in range(5, self.belief_dim):
+        hidden_proxies = [
+            self._info_value(step_info, "alert_level", 0.0),
+            self._info_value(step_info, "subnet_monitoring_mean", 0.0),
+            self._info_value(step_info, "target_subnet_monitoring", 0.0),
+            self._compute_obs_novelty(obs, obs_history),
+            self._compute_ambiguity(uncertainty, obs_stability, step_info),
+        ]
+        for offset, value in enumerate(hidden_proxies, start=5):
+            if offset >= self.belief_dim:
+                break
+            self.belief_state[offset] = (
+                self.momentum * self.belief_state[offset]
+                + (1 - self.momentum) * float(np.clip(value, 0.0, 1.0))
+            )
+
+        for i in range(10, self.belief_dim):
             self.belief_state[i] *= self.momentum
 
         self._prev_obs = obs.copy() if obs is not None else None
         return self.belief_state.copy()
+
+    def _info_value(self, step_info: Dict[str, float] | None, key: str, default: float) -> float:
+        if not isinstance(step_info, dict):
+            return float(default)
+        try:
+            return float(np.clip(float(step_info.get(key, default)), 0.0, 1.0))
+        except (TypeError, ValueError):
+            return float(default)
 
     def _update_detection_risk(self, reward: float) -> None:
         """基于奖励模式更新检测风险估计。"""
@@ -420,6 +443,39 @@ class BeliefTracker:
         self._action_history.clear()
         self._detection_risk = 0.0
         self._honeypot_risk = 0.0
+
+    def _compute_obs_novelty(self, obs: np.ndarray, obs_history: np.ndarray | None) -> float:
+        """Estimate how surprising the current partial observation is."""
+        if obs is None:
+            return 0.0
+        obs = np.asarray(obs, dtype=np.float32).reshape(-1)
+        if self._prev_obs is not None:
+            prev = np.asarray(self._prev_obs, dtype=np.float32).reshape(-1)
+            size = min(obs.size, prev.size)
+            if size > 0:
+                return float(np.clip(np.linalg.norm(obs[:size] - prev[:size]) / 10.0, 0.0, 1.0))
+        if obs_history is None:
+            return 0.0
+        hist = np.asarray(obs_history, dtype=np.float32)
+        if hist.ndim != 2 or len(hist) < 2:
+            return 0.0
+        recent = hist[-min(4, len(hist)) :]
+        diff = np.diff(recent, axis=0)
+        if diff.size == 0:
+            return 0.0
+        return float(np.clip(np.mean(np.linalg.norm(diff, axis=1)) / 10.0, 0.0, 1.0))
+
+    def _compute_ambiguity(
+        self,
+        uncertainty: float,
+        obs_stability: float,
+        step_info: Dict[str, float] | None,
+    ) -> float:
+        alert = self._info_value(step_info, "alert_level", 0.0)
+        target_pressure = self._info_value(step_info, "target_subnet_monitoring", 0.0)
+        ambiguity = 0.45 * float(uncertainty) + 0.25 * (1.0 - float(obs_stability))
+        ambiguity += 0.15 * alert + 0.15 * target_pressure
+        return float(np.clip(ambiguity, 0.0, 1.0))
 
     def get_belief(self) -> np.ndarray:
         """获取当前信念状态."""

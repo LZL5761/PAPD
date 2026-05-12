@@ -36,6 +36,9 @@ POMDP_EXPLORATION_INFO_GAIN_BONUS = 0.00
 POMDP_FIRST_DISCOVER_UNCERTAINTY_SCALE = 0.05
 POMDP_INFO_GAIN_THRESHOLD = 0.6
 POMDP_DENSE_SHAPING_CLIP = 0.4
+POMDP_UNCERTAINTY_COST_SCALE = 0.08
+POMDP_ALERT_COST_SCALE = 0.05
+POMDP_TARGET_PRESSURE_COST_SCALE = 0.05
 POMDP_SPEED_BONUS_SCALE = 1.5
 ENV_BASE_SEED = 12345
 MIXED_SCENES_PER_UPDATE = 4
@@ -47,7 +50,7 @@ COST_LIMIT_POLICY = "adaptive_per_scene_limit"
 SEED_POLICY = "ENV_BASE_SEED + per_iter_offset"
 POMDP_MIN_HOSTS = 8
 POMDP_MAX_HOSTS = 10
-POMDP_MASK_VERSION = "state_hidden_v3"
+POMDP_MASK_VERSION = "state_hidden_v4"
 
 
 def _build_shield_metadata(enabled: bool) -> Dict[str, Any]:
@@ -144,6 +147,21 @@ def _compute_info_gain_bonus(uncertainty: float | None) -> float:
 
 def _clip_dense_shaping_bonus(dense_bonus: float) -> float:
     return float(np.clip(float(dense_bonus), -POMDP_DENSE_SHAPING_CLIP, POMDP_DENSE_SHAPING_CLIP))
+
+
+def _compute_uncertainty_aware_cost(base_cost: float, belief: np.ndarray | None) -> float:
+    """Add a small POMDP-only safety pressure from estimated hidden-state uncertainty."""
+    cost = float(base_cost)
+    if belief is None:
+        return float(np.clip(cost, 0.0, 1.0))
+    belief_arr = np.asarray(belief, dtype=np.float32).reshape(-1)
+    uncertainty = float(belief_arr[2]) if belief_arr.size > 2 else 0.0
+    alert_proxy = float(belief_arr[5]) if belief_arr.size > 5 else 0.0
+    target_pressure = float(belief_arr[7]) if belief_arr.size > 7 else 0.0
+    cost += POMDP_UNCERTAINTY_COST_SCALE * max(0.0, uncertainty)
+    cost += POMDP_ALERT_COST_SCALE * max(0.0, alert_proxy)
+    cost += POMDP_TARGET_PRESSURE_COST_SCALE * max(0.0, target_pressure)
+    return float(np.clip(cost, 0.0, 1.0))
 
 
 def _build_episode_record(
@@ -549,6 +567,7 @@ def collect_trajectory(
             final_goal_subnets=effective_goal_subnets,
             is_remote=action_is_remote,
         )
+        c = _compute_uncertainty_aware_cost(c, current_belief)
 
         ep_strict_success = False
         base_env = get_base_env(env)

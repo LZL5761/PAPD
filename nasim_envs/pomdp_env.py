@@ -24,7 +24,7 @@ import nasim
 from nasim.envs.environment import NASimEnv
 
 
-POMDP_MASK_VERSION = "state_hidden_v3"
+POMDP_MASK_VERSION = "state_hidden_v4"
 POMDP_STATE_HIDDEN_SUMMARY_DIM = 4
 POMDP_ALERT_DECAY = 0.85
 POMDP_ALERT_RISK_SCALE = 0.40
@@ -317,6 +317,7 @@ def format_semantic_observation(
     ordered_addresses = list(ordered_addresses or [])
     host_count = int(knowledge.get("host_count", len(ordered_addresses)))
     per_host_dims = min(4, feat_dim)
+    mask_version = str(mask_version or POMDP_MASK_VERSION)
 
     for row_idx, addr in enumerate(ordered_addresses):
         if row_idx >= rows:
@@ -324,23 +325,40 @@ def format_semantic_observation(
         record = host_records.get(addr, {})
         if float(record.get("discovered", 0.0)) <= 0.0:
             continue
-        if per_host_dims >= 1:
-            matrix[row_idx, 0] = float(record.get("discovered", 0.0))
-        if per_host_dims >= 2:
-            matrix[row_idx, 1] = float(record.get("reachable", 0.0))
-        if per_host_dims >= 3:
-            matrix[row_idx, 2] = float(record.get("compromised", 0.0))
-        if per_host_dims >= 4:
-            matrix[row_idx, 3] = float(record.get("root_access", 0.0))
+        discovered = float(record.get("discovered", 0.0))
+        reachable = float(record.get("reachable", 0.0))
+        compromised = float(record.get("compromised", 0.0))
+        root_access = float(record.get("root_access", 0.0))
+        if mask_version == "state_hidden_v4":
+            access_hint = max(compromised, root_access)
+            confidence = float(np.clip(0.35 + 0.25 * reachable + 0.20 * access_hint, 0.0, 0.85))
+            values = [discovered, reachable, access_hint, confidence]
+        else:
+            values = [discovered, reachable, compromised, root_access]
+        for idx, value in enumerate(values[:per_host_dims]):
+            matrix[row_idx, idx] = float(value)
 
     if rows > host_count:
         summary_row = rows - 1
-        summary_values = [
-            float(knowledge.get("discovered_ratio", 0.0)),
-            float(knowledge.get("reachable_ratio", 0.0)),
-            float(knowledge.get("compromised_ratio", 0.0)),
-            float(knowledge.get("root_ratio", 0.0)),
-        ]
+        discovered_ratio = float(knowledge.get("discovered_ratio", 0.0))
+        if mask_version == "state_hidden_v4":
+            access_ratio = max(
+                float(knowledge.get("compromised_ratio", 0.0)),
+                float(knowledge.get("root_ratio", 0.0)),
+            )
+            summary_values = [
+                discovered_ratio,
+                float(knowledge.get("reachable_ratio", 0.0)),
+                access_ratio,
+                float(np.clip(1.0 - discovered_ratio, 0.0, 1.0)),
+            ]
+        else:
+            summary_values = [
+                discovered_ratio,
+                float(knowledge.get("reachable_ratio", 0.0)),
+                float(knowledge.get("compromised_ratio", 0.0)),
+                float(knowledge.get("root_ratio", 0.0)),
+            ]
         for idx, value in enumerate(summary_values[:feat_dim]):
             matrix[summary_row, idx] = value
 

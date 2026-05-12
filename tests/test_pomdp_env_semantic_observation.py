@@ -111,3 +111,48 @@ def test_semantic_observation_marks_undiscovered_hosts_as_zeroed():
 
     matrix = obs.reshape(3, 4)
     assert np.allclose(matrix[1], 0.0)
+
+
+def test_state_hidden_v4_uses_coarse_access_and_unknown_summary():
+    knowledge = {
+        "host_count": 3,
+        "host_records": {
+            (1, 0): {
+                "discovered": 1.0,
+                "reachable": 1.0,
+                "compromised": 0.0,
+                "root_access": 0.0,
+            },
+            (2, 0): {
+                "discovered": 0.0,
+                "reachable": 0.0,
+                "compromised": 0.0,
+                "root_access": 0.0,
+            },
+            (3, 1): {
+                "discovered": 1.0,
+                "reachable": 1.0,
+                "compromised": 1.0,
+                "root_access": 1.0,
+            },
+        },
+        "discovered_ratio": 2.0 / 3.0,
+        "reachable_ratio": 2.0 / 3.0,
+        "compromised_ratio": 1.0 / 3.0,
+        "root_ratio": 1.0 / 3.0,
+    }
+
+    obs = format_semantic_observation(
+        knowledge=knowledge,
+        rows=4,
+        feat_dim=4,
+        target_obs_dim=16,
+        mask_version="state_hidden_v4",
+        ordered_addresses=[(1, 0), (2, 0), (3, 1)],
+    )
+
+    matrix = obs.reshape(4, 4)
+    assert np.allclose(matrix[1], 0.0)
+    assert matrix[2, 2] == 1.0
+    assert matrix[2, 3] < 1.0
+    assert matrix[3, 3] == 1.0 / 3.0

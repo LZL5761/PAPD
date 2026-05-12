@@ -1,5 +1,9 @@
 from pathlib import Path
 
+import numpy as np
+
+import train_nasim_pomdp
+
 
 def test_train_nasim_pomdp_contains_readable_chinese_prompts():
     source = Path("train_nasim_pomdp.py").read_text(encoding="utf-8")
@@ -30,3 +34,20 @@ def test_train_nasim_pomdp_contains_readable_chinese_prompts():
 
     for snippet in unexpected_snippets:
         assert snippet not in visible_source
+
+
+def test_uncertainty_aware_cost_adds_bounded_pomdp_pressure():
+    cost_fn = getattr(train_nasim_pomdp, "_compute_uncertainty_aware_cost", None)
+    assert callable(cost_fn)
+
+    low = cost_fn(
+        base_cost=0.2,
+        belief=np.array([0.1, 0.0, 0.1, 0.0, 0.0, 0.1, 0.0, 0.1], dtype=np.float32),
+    )
+    high = cost_fn(
+        base_cost=0.2,
+        belief=np.array([0.1, 0.0, 0.9, 0.0, 0.0, 0.8, 0.0, 0.7], dtype=np.float32),
+    )
+
+    assert high > low
+    assert high <= 1.0
