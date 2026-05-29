@@ -426,6 +426,7 @@ def run_pomdp_mixed_training(
     ppol_cfg_overrides: Dict[str, Any] | None = None,
     shield_cfg_override: SafetyShieldConfig | None = None,
     coupling_terms: Dict[str, float] | None = None,
+    protocol_extra_meta: Dict[str, Any] | None = None,
 ) -> None:
     target_obs_dim = infer_pomdp_target_obs_dim(
         max_hosts=max_hosts,
@@ -442,14 +443,16 @@ def run_pomdp_mixed_training(
         "seed_policy": seed_policy,
         "steps_per_iter": int(steps_per_iter),
         "shield_enabled": bool(shield_enabled),
-        "shield_mode": "adaptive_soft_v4" if shield_enabled else "disabled",
-        "shield_stage": "adaptive_soft_v4" if shield_enabled else "disabled",
+        "shield_mode": "adaptive_soft_v5" if shield_enabled else "disabled",
+        "shield_stage": "adaptive_soft_v5" if shield_enabled else "disabled",
         "shield_modes": "relaxed,normal,guarded" if shield_enabled else "",
         "shield_uses_belief": bool(shield_enabled),
         "shield_reorder_only": False,
         "pomdp_mask_version": pomdp_mask_version,
         "belief_source": belief_source,
     }
+    if protocol_extra_meta:
+        protocol_meta.update(dict(protocol_extra_meta))
 
     agent: POMDPAgent | POMDPPPOLagrangianAgent | None = None
     printed_model_info = False

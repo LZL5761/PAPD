@@ -65,11 +65,26 @@ def _build_shield_metadata(enabled: bool) -> Dict[str, Any]:
         }
     return {
         "shield_enabled": True,
-        "shield_mode": "adaptive_soft_v4",
-        "shield_stage": "adaptive_soft_v4",
+        "shield_mode": "adaptive_soft_v5",
+        "shield_stage": "adaptive_soft_v5",
         "shield_modes": "relaxed,normal,guarded",
         "shield_uses_belief": True,
         "shield_reorder_only": False,
+    }
+
+
+def _build_pomdp_adaptation_metadata() -> Dict[str, Any]:
+    return {
+        "pomdp_adaptation_version": "state_hidden_v4_belief_cost_v1",
+        "uncertainty_cost_scale": float(POMDP_UNCERTAINTY_COST_SCALE),
+        "alert_cost_scale": float(POMDP_ALERT_COST_SCALE),
+        "target_pressure_cost_scale": float(POMDP_TARGET_PRESSURE_COST_SCALE),
+        "pomdp_belief_dims": (
+            "0:detection,1:honeypot,2:uncertainty,3:stability,4:volatility,"
+            "5:alert_proxy,6:subnet_monitoring_proxy,7:target_pressure,"
+            "8:obs_novelty,9:ambiguity"
+        ),
+        "pomdp_mask_version": POMDP_MASK_VERSION,
     }
 
 
@@ -1049,6 +1064,7 @@ def train_nasim_pomdp() -> None:
         shield_enabled=shield_enabled,
         pomdp_mask_version=POMDP_MASK_VERSION,
         belief_source=belief_source,
+        protocol_extra_meta=_build_pomdp_adaptation_metadata(),
     )
     return
 

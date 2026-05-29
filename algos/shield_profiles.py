@@ -17,6 +17,12 @@ def build_pomdp_shield_config() -> SafetyShieldConfig:
         normal_to_guarded_pressure=0.68,
         normal_to_relaxed_pressure=0.29,
         guarded_to_normal_pressure=0.54,
+        belief_score_enabled=True,
+        belief_detection_score_weight=0.10,
+        belief_uncertainty_score_weight=0.08,
+        belief_alert_score_weight=0.08,
+        belief_target_pressure_score_weight=0.08,
+        belief_ambiguity_score_weight=0.06,
         mode_profiles={
             "relaxed": ShieldModeProfile(
                 candidate_top_k=2,

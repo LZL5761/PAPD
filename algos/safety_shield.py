@@ -47,6 +47,12 @@ class SafetyShieldConfig:
     normal_to_guarded_spike: float = 0.80
     normal_to_relaxed_spike: float = 0.48
     guarded_to_normal_spike: float = 0.62
+    belief_score_enabled: bool = False
+    belief_detection_score_weight: float = 0.0
+    belief_uncertainty_score_weight: float = 0.0
+    belief_alert_score_weight: float = 0.0
+    belief_target_pressure_score_weight: float = 0.0
+    belief_ambiguity_score_weight: float = 0.0
     mode_profiles: Dict[str, ShieldModeProfile] = field(
         default_factory=lambda: {
             "relaxed": ShieldModeProfile(
@@ -149,13 +155,14 @@ class SafetyShield:
         if original_meta is None:
             original_meta = candidates[0]
 
-        original_score = self._score_candidate(original_meta)
+        original_score = self._score_candidate(original_meta, belief=belief)
         original_reason = "risk_acceptable"
         best_alt = self._find_best_alternative(
             candidates=candidates,
             original_meta=original_meta,
             min_probability_ratio=profile.min_probability_ratio,
             min_top_probability_ratio=profile.min_top_probability_ratio,
+            belief=belief,
         )
 
         if best_alt is None:
@@ -165,14 +172,14 @@ class SafetyShield:
                 "intervened": False,
                 "reason": original_reason,
                 "shield_risk_score": float(original_score),
-                "candidate_summary": self._candidate_summary(candidates),
+                "candidate_summary": self._candidate_summary(candidates, belief=belief),
                 "original_action": int(original_meta.action),
                 "original_risk": float(original_meta.detection_risk),
                 "executed_risk": float(original_meta.detection_risk),
                 "mode": self.mode,
             }
 
-        best_score = self._score_candidate(best_alt)
+        best_score = self._score_candidate(best_alt, belief=belief)
         improvement = original_score - best_score
 
         decision_type = "allow"
@@ -202,7 +209,7 @@ class SafetyShield:
             "intervened": decision_type != "allow",
             "reason": reason,
             "shield_risk_score": float(original_score),
-            "candidate_summary": self._candidate_summary(candidates),
+            "candidate_summary": self._candidate_summary(candidates, belief=belief),
             "original_action": int(original_meta.action),
             "original_risk": float(original_meta.detection_risk),
             "executed_risk": float(best_alt.detection_risk if decision_type != "allow" else original_meta.detection_risk),
@@ -239,6 +246,9 @@ class SafetyShield:
             "belief_detection": float(belief[0]) if belief is not None and len(belief) >= 1 else 0.0,
             "belief_honeypot": float(belief[1]) if belief is not None and len(belief) >= 2 else 0.0,
             "belief_uncertainty": float(belief[2]) if belief is not None and len(belief) >= 3 else 0.0,
+            "belief_alert_proxy": float(belief[5]) if belief is not None and len(belief) >= 6 else 0.0,
+            "belief_target_pressure": float(belief[7]) if belief is not None and len(belief) >= 8 else 0.0,
+            "belief_ambiguity": float(belief[9]) if belief is not None and len(belief) >= 10 else 0.0,
         }
         self.recent_history.append(record)
         if len(self.recent_history) > self.cfg.history_window:
@@ -415,11 +425,12 @@ class SafetyShield:
             action_type=action_type,
         )
 
-    def _score_candidate(self, meta: ShieldActionMeta) -> float:
+    def _score_candidate(self, meta: ShieldActionMeta, belief: np.ndarray | None = None) -> float:
         score = float(meta.detection_risk)
         score += METHOD_RISK_BIAS.get(meta.attack_method, 0.05)
         if meta.is_remote:
             score += 0.05
+        score += self._belief_score_adjustment(belief)
 
         repeat_count = 0
         failed_count = 0
@@ -440,6 +451,24 @@ class SafetyShield:
         score -= 0.06 * min(meta.probability / 0.35, 1.0)
         return float(max(score, 0.0))
 
+    def _belief_score_adjustment(self, belief: np.ndarray | None) -> float:
+        if not self.cfg.belief_score_enabled or belief is None:
+            return 0.0
+        return float(
+            self.cfg.belief_detection_score_weight * self._belief_component(belief, 0)
+            + self.cfg.belief_uncertainty_score_weight * self._belief_component(belief, 2)
+            + self.cfg.belief_alert_score_weight * self._belief_component(belief, 5)
+            + self.cfg.belief_target_pressure_score_weight * self._belief_component(belief, 7)
+            + self.cfg.belief_ambiguity_score_weight * self._belief_component(belief, 9)
+        )
+
+    @staticmethod
+    def _belief_component(belief: np.ndarray, idx: int) -> float:
+        arr = np.asarray(belief, dtype=np.float32).reshape(-1)
+        if idx >= arr.size:
+            return 0.0
+        return float(np.clip(arr[idx], 0.0, 1.0))
+
     def _find_best_alternative(
         self,
         *,
@@ -447,6 +476,7 @@ class SafetyShield:
         original_meta: ShieldActionMeta,
         min_probability_ratio: float,
         min_top_probability_ratio: float,
+        belief: np.ndarray | None = None,
     ) -> ShieldActionMeta | None:
         if not candidates:
             return None
@@ -462,12 +492,16 @@ class SafetyShield:
         ]
         if not eligible:
             return None
-        eligible.sort(key=lambda c: (self._score_candidate(c), -c.probability))
+        eligible.sort(key=lambda c: (self._score_candidate(c, belief=belief), -c.probability))
         return eligible[0]
 
-    def _candidate_summary(self, candidates: Sequence[ShieldActionMeta]) -> List[Dict[str, Any]]:
+    def _candidate_summary(
+        self,
+        candidates: Sequence[ShieldActionMeta],
+        belief: np.ndarray | None = None,
+    ) -> List[Dict[str, Any]]:
         summary: List[Dict[str, Any]] = []
-        ranked = sorted(candidates, key=lambda c: (self._score_candidate(c), -c.probability))
+        ranked = sorted(candidates, key=lambda c: (self._score_candidate(c, belief=belief), -c.probability))
         for item in ranked[:3]:
             summary.append(
                 {
@@ -475,7 +509,7 @@ class SafetyShield:
                     "method": item.attack_method,
                     "risk": float(item.detection_risk),
                     "prob": float(item.probability),
-                    "score": float(self._score_candidate(item)),
+                    "score": float(self._score_candidate(item, belief=belief)),
                 }
             )
         return summary

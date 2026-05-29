@@ -51,3 +51,17 @@ def test_uncertainty_aware_cost_adds_bounded_pomdp_pressure():
 
     assert high > low
     assert high <= 1.0
+
+
+def test_pomdp_adaptation_metadata_records_v4_cost_and_belief_dims():
+    metadata_fn = getattr(train_nasim_pomdp, "_build_pomdp_adaptation_metadata", None)
+    assert callable(metadata_fn)
+
+    metadata = metadata_fn()
+
+    assert metadata["uncertainty_cost_scale"] == train_nasim_pomdp.POMDP_UNCERTAINTY_COST_SCALE
+    assert metadata["alert_cost_scale"] == train_nasim_pomdp.POMDP_ALERT_COST_SCALE
+    assert metadata["target_pressure_cost_scale"] == train_nasim_pomdp.POMDP_TARGET_PRESSURE_COST_SCALE
+    assert metadata["pomdp_mask_version"] == "state_hidden_v4"
+    assert "5:alert_proxy" in metadata["pomdp_belief_dims"]
+    assert "9:ambiguity" in metadata["pomdp_belief_dims"]
